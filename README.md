@@ -64,7 +64,10 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/auth/register` | Create an account: `{ email, password }` (password 8–72 characters); returns `user` and `session` |
 | POST | `/api/auth/login` | Sign in: `{ email, password }`; returns `user` and `session.access_token` |
 | POST | `/api/auth/logout` | Revoke the current token |
+| PATCH | `/api/auth/password` | Change password: `{ current_password, new_password }`; signs out all other sessions and returns a new `session` |
+| DELETE | `/api/auth/account` | Delete the account and all its data: `{ password }` |
 | GET | `/api/me` | Current verified user ID and email |
+| GET | `/api/me/export` | Download all my data as a JSON file (account, profile, trips, plan, expenses, diary, countries, locations) |
 | GET | `/api/trips?limit=20&offset=0` | List owned trips, newest first |
 | GET | `/api/trips/:id` | Get owned trip |
 | POST | `/api/trips` | Create a trip; server supplies owner |
@@ -92,6 +95,11 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/countries` | Add a country: `{ country_code: "BA", status: "visited" \| "wishlist", visited_at? }`; 409 if already listed |
 | PATCH | `/api/countries/:id` | Change status or visit date; moving to `wishlist` clears `visited_at` |
 | DELETE | `/api/countries/:id` | Remove own country |
+| GET | `/api/locations?status=visited&limit=20&offset=0` | List saved places; status filter optional |
+| GET | `/api/locations/:id` | Get owned place |
+| POST | `/api/locations` | Save a place: `{ name, latitude, longitude, city?, country?, country_code?, status?, visited_at?, notes? }` |
+| PATCH | `/api/locations/:id` | Update an owned place; moving to `wishlist` clears `visited_at` |
+| DELETE | `/api/locations/:id` | Delete an owned place; linked plan items and diary entries keep existing without the link |
 
 Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
 
@@ -99,7 +107,7 @@ Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD
 
 | Collection | Model | Notes |
 | --- | --- | --- |
-| `users` | `User` | Unique `email`; `password_hash` is never selected by default |
+| `users` | `User` | Unique `email`; `password_hash` is never selected by default; `token_version` (in every JWT as `ver`) rises on password change, which invalidates older tokens |
 | `revoked_tokens` | `RevokedToken` | Logged-out token IDs; TTL index removes them after expiry |
 | `profiles` | `Profile` | `_id` equals the user's `_id`; unique `username` when set |
 | `trips` | `Trip` | |
@@ -107,7 +115,7 @@ Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD
 | `expenses` | `Expense` | |
 | `diary_entries` | `DiaryEntry` | |
 | `user_countries` | `Country` | Unique per `user_id` + `country_code` |
-| `locations` | `Location` | No endpoints yet; plan items and diary entries may link to an owned location |
+| `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
 Dates such as `start_date` are stored as `YYYY-MM-DD` strings, so they compare and sort correctly and are returned exactly as sent. Indexes are created at startup.
 

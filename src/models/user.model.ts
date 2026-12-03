@@ -5,6 +5,8 @@ const userSchema = new Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
   // bcrypt hash; never selected unless a query asks for it with .select('+password_hash').
   password_hash: { type: String, required: true, select: false },
+  // Copied into every token as `ver`; raising it (on password change) invalidates all older tokens.
+  token_version: { type: Number, default: 0 },
 }, {
   ...schemaOptions,
   toJSON: {

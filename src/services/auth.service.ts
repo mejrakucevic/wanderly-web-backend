@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
-import { RevokedToken, User } from '../models/index.js';
+import { Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, Trip, User } from '../models/index.js';
 import type { AuthConfig, AuthContext } from '../types/api.js';
 import { ApiError } from '../utils/api-error.js';
 import type { Credentials } from '../validators/auth.validator.js';
@@ -14,8 +14,8 @@ const DUMMY_HASH = bcrypt.hashSync('wanderly-timing-placeholder', BCRYPT_ROUNDS)
 type PublicUser = { id: string; email: string };
 
 /** Signs a new access token. Each token has its own ID (jti) so logout can revoke just this one. */
-function createSession(user: PublicUser, { jwtSecret, jwtExpiresIn }: AuthConfig) {
-  const accessToken = jwt.sign({ email: user.email }, jwtSecret, {
+function createSession(user: PublicUser, version: number, { jwtSecret, jwtExpiresIn }: AuthConfig) {
+  const accessToken = jwt.sign({ email: user.email, ver: version }, jwtSecret, {
     algorithm: ALGORITHM,
     subject: user.id,
     jwtid: randomUUID(),
@@ -33,7 +33,7 @@ export async function register({ email, password }: Credentials, config: AuthCon
   try {
     const created = await User.create({ email, password_hash });
     const user = { id: created.id as string, email: created.email };
-    return { user, session: createSession(user, config) };
+    return { user, session: createSession(user, 0, config) };
   } catch (error) {
     // Two registrations with the same email at once: the unique index rejects the second.
     if (isDuplicateKey(error)) throw new ApiError(409, 'An account with this email already exists.');
@@ -46,7 +46,7 @@ export async function login({ email, password }: Credentials, config: AuthConfig
   const matches = await bcrypt.compare(password, found?.password_hash ?? DUMMY_HASH);
   if (!found || !matches) throw new ApiError(401, 'Invalid email or password.');
   const user = { id: found.id as string, email: found.email };
-  return { user, session: createSession(user, config) };
+  return { user, session: createSession(user, found.token_version, config) };
 }
 
 /** Checks the signature, expiry and revocation of a token and returns who it belongs to. */
@@ -59,9 +59,41 @@ export async function verifyAccessToken(token: string, { jwtSecret }: AuthConfig
   }
   if (!payload.sub || !payload.jti || !payload.exp) throw new ApiError(401, 'Your session is invalid or expired. Please sign in again.');
   const [user, revoked] = await Promise.all([User.findById(payload.sub), RevokedToken.exists({ _id: payload.jti })]);
-  // A deleted account or a logged-out token can no longer be used.
-  if (!user || revoked) throw new ApiError(401, 'Your session is invalid or expired. Please sign in again.');
+  // A deleted account, a logged-out token, or a token from before a password change can no longer be used.
+  const fromOldPassword = (payload.ver ?? 0) !== (user?.token_version ?? 0);
+  if (!user || revoked || fromOldPassword) throw new ApiError(401, 'Your session is invalid or expired. Please sign in again.');
   return { userId: user.id as string, email: user.email, tokenId: payload.jti, tokenExpiresAt: new Date(payload.exp * 1000) };
+}
+
+/** Loads the user with the password hash and checks the given password; 401 when it is wrong. */
+async function requirePassword(userId: string, password: string) {
+  const user = await User.findById(userId).select('+password_hash');
+  if (!user || !(await bcrypt.compare(password, user.password_hash))) throw new ApiError(401, 'The password is incorrect.');
+  return user;
+}
+
+/**
+ * Changes the password and signs out every existing session (all devices).
+ * Returns a fresh session so the current browser stays signed in.
+ */
+export async function changePassword(userId: string, currentPassword: string, newPassword: string, config: AuthConfig) {
+  const user = await requirePassword(userId, currentPassword);
+  user.password_hash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+  user.token_version += 1;
+  await user.save();
+  const publicUser = { id: user.id as string, email: user.email };
+  return { user: publicUser, session: createSession(publicUser, user.token_version, config) };
+}
+
+/** Permanently deletes the account and everything it owns. Requires the password. */
+export async function deleteAccount(userId: string, password: string) {
+  await requirePassword(userId, password);
+  const owned = { user_id: userId };
+  await Promise.all([
+    Trip.deleteMany(owned), Activity.deleteMany(owned), Expense.deleteMany(owned), DiaryEntry.deleteMany(owned),
+    Country.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }),
+  ]);
+  await User.deleteOne({ _id: userId });
 }
 
 /** Ends this session: the token is stored as revoked until it would have expired anyway. */

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
-import { login, register } from '../validators/auth.validator.js';
+import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
+import { createLocation, updateLocation } from '../validators/location.validator.js';
 import { createCountry, updateCountry } from '../validators/country.validator.js';
 import { createDiary, updateDiary } from '../validators/diary.validator.js';
 import { createExpense, updateExpense } from '../validators/expense.validator.js';
@@ -76,7 +77,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -104,8 +105,17 @@ export const openApiDocument = {
     '/api/auth/logout': {
       post: { tags: ['Auth'], summary: 'End the current session', responses: { 204: { description: 'Signed out' }, 401: errors[401] } },
     },
+    '/api/auth/password': {
+      patch: { tags: ['Auth'], summary: 'Change my password (signs out all other sessions)', requestBody: body(changePassword, { current_password: 'your-test-password', new_password: 'a-new-test-password' }), responses: { 200: ok('User and a new session'), ...errors, 401: errorResponse('Wrong current password or invalid token') } },
+    },
+    '/api/auth/account': {
+      delete: { tags: ['Auth'], summary: 'Delete my account and all my data', requestBody: body(deleteAccount, { password: 'your-test-password' }), responses: { 204: { description: 'Account deleted' }, ...errors, 401: errorResponse('Wrong password or invalid token') } },
+    },
     '/api/me': {
       get: { tags: ['Auth'], summary: 'Current user from the token', responses: { 200: ok('User ID and email'), 401: errors[401] } },
+    },
+    '/api/me/export': {
+      get: { tags: ['Auth'], summary: 'Download all my data as JSON', responses: { 200: ok('Account, profile, trips, plan items, expenses, diary, countries and locations'), 401: errors[401] } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },
@@ -121,5 +131,8 @@ export const openApiDocument = {
       examples: { create: { trip_id: TRIP_ID, title: 'First day', content: 'Walked through Alfama.', entry_date: '2027-06-01' }, update: { content: 'Walked through Alfama and saw the sunset.' } }, listParameters: [...pageParameters, tripIdFilter] }),
     ...crudPaths({ path: '/api/countries', tag: 'Countries', name: 'Country', plural: 'countries', create: createCountry, update: updateCountry,
       examples: { create: { country_code: 'PT', status: 'wishlist' }, update: { status: 'visited' } }, listParameters: [] }),
+    ...crudPaths({ path: '/api/locations', tag: 'Locations', name: 'Location', plural: 'saved places', create: createLocation, update: updateLocation,
+      examples: { create: { name: 'Belém Tower', city: 'Lisbon', country: 'Portugal', country_code: 'PT', latitude: 38.6916, longitude: -9.2160, status: 'wishlist' }, update: { notes: 'Go at sunset' } },
+      listParameters: [...pageParameters, { name: 'status', in: 'query', schema: { type: 'string', enum: ['visited', 'wishlist'] } }] }),
   },
 };

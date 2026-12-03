@@ -7,6 +7,7 @@ import { authRoutes } from './auth.routes.js';
 import countryRoutes from './country.routes.js';
 import diaryRoutes from './diary.routes.js';
 import expenseRoutes from './expense.routes.js';
+import locationRoutes from './location.routes.js';
 import profileRoutes from './profile.routes.js';
 import tripRoutes from './trip.routes.js';
 
@@ -18,12 +19,15 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/auth', authRoutes(config, authenticate));
 
   router.use(authenticate);
-  router.get('/me', createAuthController(config).me);
+  const account = createAuthController(config);
+  router.get('/me', account.me);
+  router.get('/me/export', account.exportData);
   router.use('/trips', tripRoutes);
   router.use('/diary-entries', diaryRoutes);
   router.use('/activities', activityRoutes);
   router.use('/expenses', expenseRoutes);
   router.use('/countries', countryRoutes);
+  router.use('/locations', locationRoutes);
   router.use('/profile', profileRoutes);
   return router;
 }

@@ -54,14 +54,15 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 32); // 31 API routes + /health
+      assert.equal(operations.length, 40); // 39 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
-      for (const item of Object.values(openApiDocument.paths)) {
+      for (const [path, item] of Object.entries(openApiDocument.paths)) {
         for (const [method, operation] of Object.entries(item)) {
           const example = operation.requestBody?.content['application/json'].example;
-          if (example && method === 'patch') assert.equal(Object.keys(example).length, 1, operation.summary);
+          // Resource PATCH examples change one field; the password change needs both passwords.
+          if (example && method === 'patch' && path !== '/api/auth/password') assert.equal(Object.keys(example).length, 1, operation.summary);
         }
       }
       const { createTrip } = await import('../dist/validators/trip.validator.js');
@@ -69,7 +70,8 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       const { createExpense } = await import('../dist/validators/expense.validator.js');
       const { createDiary } = await import('../dist/validators/diary.validator.js');
       const { createCountry } = await import('../dist/validators/country.validator.js');
-      for (const [path, validator] of [['/api/trips', createTrip], ['/api/activities', createActivity], ['/api/expenses', createExpense], ['/api/diary-entries', createDiary], ['/api/countries', createCountry]]) {
+      const { createLocation } = await import('../dist/validators/location.validator.js');
+      for (const [path, validator] of [['/api/locations', createLocation], ['/api/trips', createTrip], ['/api/activities', createActivity], ['/api/expenses', createExpense], ['/api/diary-entries', createDiary], ['/api/countries', createCountry]]) {
         validator.parse(openApiDocument.paths[path].post.requestBody.content['application/json'].example);
       }
     });
@@ -234,11 +236,71 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await patch('/api/profile', { username: 'bob_travels' })).status, 409);
       assert.equal((await Profile.findById(bob._id)).full_name, 'Bob');
     });
+    await t.test('locations: owner-only CRUD, coordinates validated, delete unlinks diary entries', async () => {
+      const place = { name: 'Belém Tower', city: 'Lisbon', country_code: 'PT', latitude: 38.69, longitude: -9.21 };
+      const created = await post('/api/locations', { ...place, status: 'visited', visited_at: '2027-06-03' });
+      assert.equal(created.status, 201);
+      assert.equal(created.data.visited_at, '2027-06-03');
+      assert.equal((await post('/api/locations', { ...place, latitude: 91 })).status, 400);
+      assert.equal((await post('/api/locations', { ...place, user_id: bob.id })).status, 400);
+      const wish = await post('/api/locations', { ...place, name: 'Sintra', visited_at: '2027-01-01' });
+      assert.equal(wish.data.status, 'wishlist');
+      assert.equal(wish.data.visited_at, null);
+      assert.deepEqual((await request('/api/locations?status=visited')).data.map((row) => row.name), ['Belém Tower']);
+      assert.equal((await request('/api/locations')).data.length, 2);
+      assert.equal((await request(`/api/locations/${bobLocation.id}`)).status, 404);
+      assert.equal((await patch(`/api/locations/${bobLocation.id}`, { notes: 'x' })).status, 404);
+      assert.equal((await patch(`/api/locations/${created.data.id}`, { notes: 'Go at sunset' })).data.notes, 'Go at sunset');
+      const entry = await post('/api/diary-entries', { title: 'Tower day', trip_id: aliceTrip, location_id: created.data.id });
+      assert.equal(entry.status, 201);
+      assert.equal((await del(`/api/locations/${bobLocation.id}`)).status, 404);
+      assert.equal((await del(`/api/locations/${created.data.id}`)).status, 204);
+      assert.equal((await request(`/api/diary-entries/${entry.data.id}`)).data.location_id, null);
+      assert.ok(await Location.exists({ _id: bobLocation._id }));
+    });
+    await t.test('export returns all of my data and nothing of others', async () => {
+      const response = await fetch(`${base}/api/me/export`, { headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-disposition'), /^attachment; filename="?wanderly-export-\d{4}-\d{2}-\d{2}\.json"?$/);
+      const data = await response.json();
+      assert.equal(data.account.email, 'alice@example.com');
+      assert.equal(data.account.password_hash, undefined);
+      assert.deepEqual(data.trips.map((row) => row.id), [aliceTrip]);
+      const everything = [...data.trips, ...data.activities, ...data.expenses, ...data.diary_entries, ...data.countries, ...data.locations];
+      assert.ok(everything.length > 3);
+      assert.ok(everything.every((row) => row.user_id === data.account.id));
+    });
+    await t.test('changing the password signs out old sessions and keeps the new one', async () => {
+      const other = (await post('/api/auth/login', { email: 'alice@example.com', password: 'correct-password' }, { as: null })).data.session.access_token;
+      assert.equal((await request('/api/auth/password', { method: 'PATCH', body: { current_password: 'wrong', new_password: 'brand-new-password' } })).status, 401);
+      assert.equal((await request('/api/auth/password', { method: 'PATCH', body: { current_password: 'correct-password', new_password: 'short' } })).status, 400);
+      assert.equal((await request('/api/auth/password', { method: 'PATCH', body: { current_password: 'correct-password', new_password: 'correct-password' } })).status, 400);
+      const changed = await request('/api/auth/password', { method: 'PATCH', body: { current_password: 'correct-password', new_password: 'brand-new-password' } });
+      assert.equal(changed.status, 200);
+      assert.equal((await request('/api/me', { as: other })).status, 401);
+      assert.equal((await request('/api/me', { as: token })).status, 401);
+      token = changed.data.session.access_token;
+      assert.equal((await request('/api/me')).status, 200);
+      assert.equal((await post('/api/auth/login', { email: 'alice@example.com', password: 'correct-password' }, { as: null })).status, 401);
+      assert.equal((await post('/api/auth/login', { email: 'alice@example.com', password: 'brand-new-password' }, { as: null })).status, 200);
+    });
     await t.test('deleting a trip deletes its plan items, expenses and diary entries', async () => {
       await post('/api/diary-entries', { title: 'Last day', trip_id: aliceTrip });
       assert.equal((await del(`/api/trips/${aliceTrip}`)).status, 204);
       for (const model of [Activity, Expense, DiaryEntry]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0);
       assert.equal(await Activity.countDocuments({ trip_id: bobTrip._id }), 1);
+    });
+    await t.test('deleting the account needs the password and removes all of my data only', async () => {
+      const aliceId = (await request('/api/me')).data.id;
+      await post('/api/trips', validTrip);
+      assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'wrong' } })).status, 401);
+      assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'brand-new-password' } })).status, 204);
+      assert.equal((await request('/api/me')).status, 401);
+      for (const model of [Trip, Activity, Expense, DiaryEntry, Country, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
+      assert.equal(await Profile.countDocuments({ _id: aliceId }), 0);
+      assert.equal(await User.countDocuments(), 1); // Bob
+      assert.equal(await Trip.countDocuments({ user_id: bob._id }), 1);
+      assert.equal((await post('/api/auth/login', { email: 'alice@example.com', password: 'brand-new-password' }, { as: null })).status, 401);
     });
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
