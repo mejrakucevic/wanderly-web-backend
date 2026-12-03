@@ -1,6 +1,7 @@
 import { Activity } from './activity.model.js';
 import { Country } from './country.model.js';
 import { DiaryEntry } from './diary-entry.model.js';
+import { ExchangeRate } from './exchange-rate.model.js';
 import { Expense } from './expense.model.js';
 import { Location } from './location.model.js';
 import { Profile } from './profile.model.js';
@@ -9,9 +10,9 @@ import { TripInvite, TripMember } from './trip-member.model.js';
 import { Trip } from './trip.model.js';
 import { RevokedToken, User } from './user.model.js';
 
-export { Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User };
+export { Activity, Country, DiaryEntry, ExchangeRate, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User };
 
-const ALL_MODELS = [Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User];
+const ALL_MODELS = [Activity, Country, DiaryEntry, ExchangeRate, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User];
 
 /** Waits until every model has created its collection indexes (unique and TTL rules rely on them). */
 export async function initModels() {

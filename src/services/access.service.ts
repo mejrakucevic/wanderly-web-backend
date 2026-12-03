@@ -1,3 +1,4 @@
+import type { Types } from 'mongoose';
 import { Trip, TripMember } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
 
@@ -47,6 +48,12 @@ export async function accessibleTripIds(userId: string) {
     TripMember.find({ user_id: userId }).distinct('trip_id'),
   ]);
   return [...owned, ...shared];
+}
+
+/** User IDs of everyone currently in the trip: the owner and all members. */
+export async function tripParticipantIds(trip: { _id: Types.ObjectId; user_id: unknown }) {
+  const members = await TripMember.find({ trip_id: trip._id }).distinct('user_id');
+  return [String(trip.user_id), ...members.map(String)];
 }
 
 /** API shape of a trip: the stored fields plus the caller's role, so the site knows which buttons to show. */

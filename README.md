@@ -87,8 +87,11 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | DELETE | `/api/activities/:id` | Delete an owned plan item |
 | GET | `/api/expenses?trip_id=ID&limit=20&offset=0` | List own expenses, newest first; trip filter optional |
 | GET | `/api/expenses/:id` | Get owned expense |
-| POST | `/api/expenses` | Add an expense (`title`, `amount` > 0, `category`: accommodation, transport, food, activities, other, `expense_date`) to an owned trip |
-| PATCH | `/api/expenses/:id` | Update an owned expense (the trip cannot change) |
+| POST | `/api/expenses` | Add an expense (`title`, `amount` > 0, `category`: accommodation, transport, food, activities, other, `expense_date`; optional `currency`, `paid_by`, `split`, `exchange_rate`) to a trip (editor or owner) |
+| PATCH | `/api/expenses/:id` | Update an expense (the trip cannot change); a new amount is split again the same way |
+| GET | `/api/trips/:id/balances` | Total spent, and per member: paid, share, balance; plus `settle_up` payments (any member) |
+| POST | `/api/trips/:id/settlements` | Record a payback: `{ to_user_id, amount, from_user_id?, currency?, date? }` |
+| GET | `/api/currencies/rate?from=EUR&to=BAM&date=` | Exchange rate preview for the expense form |
 | DELETE | `/api/expenses/:id` | Delete an owned expense |
 | GET | `/api/countries` | List own countries (`visited` or `wishlist`) |
 | GET | `/api/countries/:id` | Get owned country |
@@ -132,6 +135,27 @@ A trip has one **owner** (`trips.user_id`) and any number of members in `trip_me
 - `user_id` on plan items and expenses records who added them.
 - **Leaving.** When a member leaves or is removed, what they added to the plan stays in the trip, and their own diary entries stay theirs.
 
+### Group spending and currencies
+
+Each expense has a payer (`paid_by`, default: you) and a split. If there is no split, the expense belongs only to the payer.
+
+| `split` | Example | Rule |
+| --- | --- | --- |
+| equal | `{ "type": "equal", "user_ids": [a, b, c] }` | everyone pays the same |
+| exact | `{ "type": "exact", "shares": [{ "user_id": a, "amount": 15 }, ...] }` | amounts must add up to the total |
+| percent | `{ "type": "percent", "shares": [{ "user_id": a, "percent": 60 }, ...] }` | percentages must add up to 100 |
+
+- **Rounding:** amounts are split in whole cents, so the shares always add up exactly. For example, 10 EUR for three people is 3.34 + 3.33 + 3.33. Amounts cannot have more decimals than the currency has.
+- **Other currencies:** an expense can be in any currency (`currency`, default the trip currency). It is converted into the trip currency with the rate of the expense date. Rates come from [Frankfurter](https://frankfurter.dev) (free, no key, includes BAM and RSD) and are cached in `exchange_rates`.
+  - The rate is frozen on the expense (`fx`), so it does not change later.
+  - Planned future expenses use today's rate.
+  - You can send your own rate (`exchange_rate`), e.g. the one from your card statement.
+  - If the rate service is down, EUR↔BAM uses the fixed peg (1.95583); other pairs return 503 and ask for a manual rate.
+- **Balances:** `GET /api/trips/:id/balances` shows each member's `paid`, `share` and `balance` in the trip currency (positive: others owe them). It also suggests the paybacks in `settle_up`, using the greedy "largest debt pays largest credit" method.
+- **Paybacks:** recorded with `POST /api/trips/:id/settlements` and stored as expenses with `is_settlement: true`. They change balances but not `total_spent`. Viewers can record payments they made or received.
+- **Changing the trip currency** converts every expense into the new currency.
+- **Older expenses** saved before splitting existed count fully for whoever entered them.
+
 ### Public share links ("follow my trip")
 
 The owner can create read-only links for people without an account, e.g. family. The site builds a page from the token, e.g. `https://your-site/t/<token>`, which calls `GET /api/public/trips/:token`.
@@ -157,6 +181,7 @@ The owner can create read-only links for people without an account, e.g. family.
 | `trip_members` | `TripMember` | Members of shared trips (`editor`/`viewer`); unique per `trip_id` + `user_id` |
 | `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
 | `trip_share_links` | `ShareLink` | Public read-only links: SHA-256 `token_hash`, `show_plan`/`show_diary`, view counter; optional TTL on `expires_at` |
+| `exchange_rates` | `ExchangeRate` | Cached rates per pair and day (unique `base`+`quote`+`date`); today's rates expire after 6 h |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
 Dates such as `start_date` are stored as `YYYY-MM-DD` strings, so they compare and sort correctly and are returned exactly as sent. Indexes are created at startup.

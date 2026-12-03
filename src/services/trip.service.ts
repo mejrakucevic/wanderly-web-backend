@@ -3,6 +3,7 @@ import { ApiError } from '../utils/api-error.js';
 import type { Page } from '../validators/common.validator.js';
 import type { CreateTrip, UpdateTrip } from '../validators/trip.validator.js';
 import { requireTripRole, withRole } from './access.service.js';
+import { repriceTripExpenses } from './expense.service.js';
 
 const UPDATE_OPTIONS = { returnDocument: 'after', runValidators: true } as const;
 
@@ -33,8 +34,13 @@ export async function createTrip(userId: string, input: CreateTrip) {
 export async function updateTrip(userId: string, id: string, input: UpdateTrip) {
   const { trip: existing } = await requireTripRole(userId, id, 'owner');
   checkDateOrder(input.start_date ?? existing.start_date, input.end_date ?? existing.end_date);
+  const currencyChanged = input.currency !== undefined && input.currency !== existing.currency;
+  // Old expenses without a currency were in the old trip currency; say so before it changes.
+  if (currencyChanged) await Expense.updateMany({ trip_id: existing._id, currency: null }, { $set: { currency: existing.currency } });
   const trip = await Trip.findByIdAndUpdate(id, { $set: input }, UPDATE_OPTIONS);
   if (!trip) throw new ApiError(404, 'Trip not found.');
+  // Balances are kept in the trip currency, so every expense is converted again.
+  if (currencyChanged) await repriceTripExpenses(trip);
   return withRole(trip, 'owner');
 }
 
