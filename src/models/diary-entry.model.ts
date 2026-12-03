@@ -1,0 +1,15 @@
+import { model, Schema } from 'mongoose';
+import { dateString, ownerRef, schemaOptions } from './schema-options.js';
+
+const diaryEntrySchema = new Schema({
+  user_id: ownerRef,
+  trip_id: { type: Schema.Types.ObjectId, ref: 'Trip', required: true },
+  location_id: { type: Schema.Types.ObjectId, ref: 'Location', default: null },
+  title: { type: String, required: true, maxlength: 150 },
+  content: { type: String, default: '', maxlength: 50000 },
+  entry_date: { ...dateString, default: () => new Date().toISOString().slice(0, 10) },
+}, schemaOptions);
+
+diaryEntrySchema.index({ user_id: 1, trip_id: 1, entry_date: -1 });
+
+export const DiaryEntry = model('DiaryEntry', diaryEntrySchema, 'diary_entries');

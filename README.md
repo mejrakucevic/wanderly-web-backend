@@ -1,1 +1,130 @@
-# wanderly-web-backend
+# Wanderly web backend
+
+Node.js 24 + Express 5 + TypeScript API for the Wanderly website, backed by **MongoDB (Mongoose)** with its own **JWT + bcrypt** authentication. It started as a copy of the mobile app's Supabase backend and keeps the same endpoints and JSON shapes, but it is a separate project with its own database and users.
+
+## Project structure
+
+```text
+src/
+  server.ts       Connects to MongoDB, then starts the HTTP server
+  app.ts          Global middleware, routes, and error handling
+  config/         Environment variables and the MongoDB connection
+  models/         Mongoose schemas (users, trips, plan items, expenses, diary, countries, profiles, locations)
+  routes/         URLs and HTTP methods
+  middleware/     JWT authentication, CORS, not-found, and error handling
+  controllers/    Read the request, call a service, send the response
+  services/       Business logic and Mongoose queries
+  validators/     Zod schemas for request data
+  utils/          Shared API error class
+  docs/           OpenAPI description for Swagger UI
+  types/          TypeScript types
+```
+
+Request flow: `route -> auth middleware -> controller -> validator -> service -> MongoDB -> JSON response`. Any thrown error goes to the error middleware.
+
+## Run locally
+
+You need Node.js 24 and a MongoDB server (local, Docker, or MongoDB Atlas).
+
+```powershell
+npm.cmd ci
+Copy-Item .env.example .env
+# Set MONGODB_URI and a random JWT_SECRET in .env (see the command in .env.example)
+npm.cmd run dev
+```
+
+`.env` is ignored by Git. Port defaults to 3000. Add the website's dev origin (for example `http://localhost:5173`) to `CORS_ORIGINS`. Use HTTPS when deploying.
+
+For a production build:
+
+```powershell
+npm.cmd run build
+npm.cmd start
+```
+
+`GET http://localhost:3000/health` returns `{ status, service, database }`, where `database` is `connected` or `disconnected`.
+
+## Authentication
+
+- **Register** (`POST /api/auth/register`) stores the email (lowercased, unique) and a **bcrypt** hash of the password (12 rounds). The plain password is never stored or logged.
+- **Login** (`POST /api/auth/login`) checks the password with bcrypt and returns an **HS256 JWT** signed with `JWT_SECRET`. The token carries the user ID (`sub`), email, a unique token ID (`jti`) and an expiry (`JWT_EXPIRES_IN`, default 7 days).
+- Register and login both return `{ user: { id, email }, session: { access_token, token_type: "bearer", expires_at } }`. `expires_at` is a Unix timestamp in seconds. There is no refresh token: when the token expires, sign in again.
+- Send the token as `Authorization: Bearer <access_token>`. The middleware checks the signature, algorithm and expiry, that the user still exists, and that the token was not logged out.
+- **Logout** (`POST /api/auth/logout`) revokes only the current token: its `jti` goes into `revoked_tokens`, which MongoDB clears automatically (TTL index) once the token would have expired anyway.
+- Register and login are limited to 20 attempts per IP per 15 minutes.
+- Changing `JWT_SECRET` signs everyone out.
+
+## Endpoints
+
+Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints require a bearer token. IDs are MongoDB ObjectIds (24 hex characters). Every record is returned with `id` (not `_id`), and with `created_at` and `updated_at`. JSON success responses are direct objects/arrays. Errors have `{ "error": "..." }`, with field details on validation errors.
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/health` | Public liveness check |
+| POST | `/api/auth/register` | Create an account: `{ email, password }` (password 8–72 characters); returns `user` and `session` |
+| POST | `/api/auth/login` | Sign in: `{ email, password }`; returns `user` and `session.access_token` |
+| POST | `/api/auth/logout` | Revoke the current token |
+| GET | `/api/me` | Current verified user ID and email |
+| GET | `/api/trips?limit=20&offset=0` | List owned trips, newest first |
+| GET | `/api/trips/:id` | Get owned trip |
+| POST | `/api/trips` | Create a trip; server supplies owner |
+| PATCH | `/api/trips/:id` | Update allowed trip fields |
+| DELETE | `/api/trips/:id` | Delete owned trip, with its plan items, expenses and diary entries |
+| GET | `/api/diary-entries?trip_id=ID&limit=20&offset=0` | List owned diary entries; trip filter optional |
+| GET | `/api/diary-entries/:id` | Get owned diary entry |
+| POST | `/api/diary-entries` | Create entry referencing an owned trip |
+| PATCH | `/api/diary-entries/:id` | Update owned entry |
+| DELETE | `/api/diary-entries/:id` | Delete owned entry |
+| GET | `/api/profile` | Own profile, or null if never saved |
+| PATCH | `/api/profile` | Create/update own profile (`username` must be unique: 409 if taken) |
+| GET | `/api/activities?trip_id=ID&limit=20&offset=0` | List own trip plan items; trip filter optional |
+| GET | `/api/activities/:id` | Get owned plan item |
+| POST | `/api/activities` | Add a plan item (`category`: stay, transport, activity, food, other; optional `cost`, `end_date`, `start_time` HH:MM, `icon`) to an owned trip; dates must be inside the trip |
+| PATCH | `/api/activities/:id` | Update an owned plan item |
+| DELETE | `/api/activities/:id` | Delete an owned plan item |
+| GET | `/api/expenses?trip_id=ID&limit=20&offset=0` | List own expenses, newest first; trip filter optional |
+| GET | `/api/expenses/:id` | Get owned expense |
+| POST | `/api/expenses` | Add an expense (`title`, `amount` > 0, `category`: accommodation, transport, food, activities, other, `expense_date`) to an owned trip |
+| PATCH | `/api/expenses/:id` | Update an owned expense (the trip cannot change) |
+| DELETE | `/api/expenses/:id` | Delete an owned expense |
+| GET | `/api/countries` | List own countries (`visited` or `wishlist`) |
+| GET | `/api/countries/:id` | Get owned country |
+| POST | `/api/countries` | Add a country: `{ country_code: "BA", status: "visited" \| "wishlist", visited_at? }`; 409 if already listed |
+| PATCH | `/api/countries/:id` | Change status or visit date; moving to `wishlist` clears `visited_at` |
+| DELETE | `/api/countries/:id` | Remove own country |
+
+Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
+
+## MongoDB collections
+
+| Collection | Model | Notes |
+| --- | --- | --- |
+| `users` | `User` | Unique `email`; `password_hash` is never selected by default |
+| `revoked_tokens` | `RevokedToken` | Logged-out token IDs; TTL index removes them after expiry |
+| `profiles` | `Profile` | `_id` equals the user's `_id`; unique `username` when set |
+| `trips` | `Trip` | |
+| `trip_activities` | `Activity` | Trip plan items |
+| `expenses` | `Expense` | |
+| `diary_entries` | `DiaryEntry` | |
+| `user_countries` | `Country` | Unique per `user_id` + `country_code` |
+| `locations` | `Location` | No endpoints yet; plan items and diary entries may link to an owned location |
+
+Dates such as `start_date` are stored as `YYYY-MM-DD` strings, so they compare and sort correctly and are returned exactly as sent. Indexes are created at startup.
+
+## Checks
+
+```powershell
+npm.cmd run lint
+npm.cmd run typecheck
+npm.cmd test
+```
+
+The tests start the compiled app over real HTTP against a **real MongoDB server**: by default a throwaway `wanderly_test_<pid>` database on `mongodb://127.0.0.1:27017`, which they drop at the end. Set `MONGODB_TEST_URI` to use another server. They cover bcrypt hashing, JWT issue/verify/revoke, forged, expired and `alg: none` tokens, ownership filtering, strict input validation, unique rules, and trip cascade deletes.
+
+## Swagger
+
+Start the API and open `http://localhost:3000/api-docs`. Run **Auth → Register** or **Login**, copy `session.access_token`, click **Authorize**, paste the token, then use **Try it out** on any route. Request bodies are generated from the Zod validators.
+
+## Postman
+
+Import `postman/wanderly-api.postman_collection.json`. Set the `email` and `password` collection variables (do not commit real values), start the API, and run the folders in order. Login saves the token, and folder 10 deletes the test data.
