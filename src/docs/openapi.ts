@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
 import { createLocation, updateLocation } from '../validators/location.validator.js';
+import { createInvite, updateMember } from '../validators/member.validator.js';
 import { createCountry, updateCountry } from '../validators/country.validator.js';
 import { createDiary, updateDiary } from '../validators/diary.validator.js';
 import { createExpense, updateExpense } from '../validators/expense.validator.js';
@@ -35,6 +36,7 @@ const errors = {
   401: errorResponse('Missing or invalid token'),
 };
 const idParameter = { name: 'id', in: 'path', required: true, schema: { type: 'string', pattern: '^[a-fA-F0-9]{24}$' } };
+const inviteTokenParameter = { name: 'token', in: 'path', required: true, description: 'Secret token from the invite link', schema: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } };
 const pageParameters = [
   { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
   { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
@@ -77,7 +79,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -116,6 +118,32 @@ export const openApiDocument = {
     },
     '/api/me/export': {
       get: { tags: ['Auth'], summary: 'Download all my data as JSON', responses: { 200: ok('Account, profile, trips, plan items, expenses, diary, countries and locations'), 401: errors[401] } },
+    },
+    '/api/trips/{id}/members': {
+      parameters: [idParameter],
+      get: { tags: ['Sharing'], summary: 'List the trip owner and members (any member)', responses: { 200: ok('Array of { user_id, email, role, joined_at }'), ...errors, 404: errorResponse('Trip not found') } },
+    },
+    '/api/trips/{id}/members/{userId}': {
+      parameters: [idParameter, { ...idParameter, name: 'userId' }],
+      patch: { tags: ['Sharing'], summary: 'Change the role of a member (owner only)', requestBody: body(updateMember, { role: 'viewer' }), responses: { 200: ok('New role'), ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip or member not found') } },
+      delete: { tags: ['Sharing'], summary: 'Remove a member (owner), or leave the trip (your own user ID)', responses: { 204: { description: 'Removed' }, ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip or member not found') } },
+    },
+    '/api/trips/{id}/invites': {
+      parameters: [idParameter],
+      get: { tags: ['Sharing'], summary: 'List active invite links (owner only; tokens are not shown again)', responses: { 200: ok('Array of invites'), ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip not found') } },
+      post: { tags: ['Sharing'], summary: 'Create an invite link (owner only); the token is shown only once', requestBody: body(createInvite, { role: 'editor', expires_in_days: 7 }), responses: { 201: ok('Invite with its secret token'), ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip not found') } },
+    },
+    '/api/trips/{id}/invites/{inviteId}': {
+      parameters: [idParameter, { ...idParameter, name: 'inviteId' }],
+      delete: { tags: ['Sharing'], summary: 'Revoke an invite link (owner only)', responses: { 204: { description: 'Revoked' }, ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip or invite not found') } },
+    },
+    '/api/invites/{token}': {
+      parameters: [inviteTokenParameter],
+      get: { tags: ['Sharing'], summary: 'Preview an invite: trip, role, already a member?', responses: { 200: ok('Invite preview'), ...errors, 404: errorResponse('Invalid or expired invite') } },
+    },
+    '/api/invites/{token}/accept': {
+      parameters: [inviteTokenParameter],
+      post: { tags: ['Sharing'], summary: 'Join the trip with this invite', responses: { 200: ok('The trip with your role'), ...errors, 404: errorResponse('Invalid or expired invite') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },

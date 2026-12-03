@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, Trip, User } from '../models/index.js';
+import { Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, Trip, TripInvite, TripMember, User } from '../models/index.js';
 import type { AuthConfig, AuthContext } from '../types/api.js';
 import { ApiError } from '../utils/api-error.js';
 import type { Credentials } from '../validators/auth.validator.js';
@@ -85,12 +85,20 @@ export async function changePassword(userId: string, currentPassword: string, ne
   return { user: publicUser, session: createSession(publicUser, user.token_version, config) };
 }
 
-/** Permanently deletes the account and everything it owns. Requires the password. */
+/**
+ * Permanently deletes the account. Requires the password. Removed: the user's own trips with
+ * everything in them (also other members' items), their diary entries everywhere, countries,
+ * places, profile and memberships. Plan items and expenses they added to other people's trips
+ * stay, because they are part of that shared trip.
+ */
 export async function deleteAccount(userId: string, password: string) {
   await requirePassword(userId, password);
+  const ownedTrips = { trip_id: { $in: await Trip.find({ user_id: userId }).distinct('_id') } };
   const owned = { user_id: userId };
   await Promise.all([
-    Trip.deleteMany(owned), Activity.deleteMany(owned), Expense.deleteMany(owned), DiaryEntry.deleteMany(owned),
+    Activity.deleteMany(ownedTrips), Expense.deleteMany(ownedTrips), DiaryEntry.deleteMany(ownedTrips),
+    TripMember.deleteMany(ownedTrips), TripInvite.deleteMany(ownedTrips),
+    Trip.deleteMany(owned), DiaryEntry.deleteMany(owned), TripMember.deleteMany(owned),
     Country.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }),
   ]);
   await User.deleteOne({ _id: userId });

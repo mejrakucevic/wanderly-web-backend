@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, Trip, User } from '../dist/models/index.js';
+import { Activity, Country, DiaryEntry, Expense, Location, Profile, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
 const MONGODB_URI = process.env.MONGODB_TEST_URI ?? `mongodb://127.0.0.1:27017/wanderly_test_${process.pid}`;
@@ -54,7 +54,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 40); // 39 API routes + /health
+      assert.equal(operations.length, 48); // 47 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -258,6 +258,105 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await request(`/api/diary-entries/${entry.data.id}`)).data.location_id, null);
       assert.ok(await Location.exists({ _id: bobLocation._id }));
     });
+    await t.test('trip sharing: invite links, roles, diary visibility, leaving and removing', async () => {
+      // Extra users get tokens directly, so the auth rate limit is not used up.
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `t-${user.id}`, expiresIn: '1h' });
+      const [carol, dave, erin] = await Promise.all(['carol', 'dave', 'erin'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const asCarol = tokenFor(carol), asDave = tokenFor(dave), asErin = tokenFor(erin);
+      const bobToken = tokenFor(bob);
+      const call = (as, path, method = 'GET', body) => request(path, { as, method, body });
+
+      // Only the owner manages invites; non-members cannot see that the trip exists.
+      assert.equal((await call(bobToken, `/api/trips/${aliceTrip}/members`)).status, 404);
+      assert.equal((await call(bobToken, `/api/trips/${aliceTrip}/invites`, 'POST', { role: 'editor' })).status, 404);
+      assert.equal((await post(`/api/trips/${aliceTrip}/invites`, { role: 'owner' })).status, 400);
+      const editorInvite = await post(`/api/trips/${aliceTrip}/invites`, { role: 'editor' });
+      assert.equal(editorInvite.status, 201);
+      assert.match(editorInvite.data.token, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(editorInvite.data.token_hash, undefined);
+      const stored = await TripInvite.findById(editorInvite.data.id).lean();
+      assert.notEqual(stored.token_hash, editorInvite.data.token); // only the hash is stored
+      const listed = (await request(`/api/trips/${aliceTrip}/invites`)).data;
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0].token, undefined);
+      assert.equal(listed[0].token_hash, undefined);
+
+      // Carol opens the link, sees the trip, joins as editor.
+      assert.equal((await call(asCarol, `/api/invites/${'x'.repeat(43)}`)).status, 404);
+      assert.equal((await call(asCarol, '/api/invites/short')).status, 400);
+      assert.equal((await request(`/api/invites/${editorInvite.data.token}`, { as: null })).status, 401);
+      const preview = await call(asCarol, `/api/invites/${editorInvite.data.token}`);
+      assert.deepEqual([preview.data.trip.id, preview.data.role, preview.data.already_member], [aliceTrip, 'editor', false]);
+      const joined = await call(asCarol, `/api/invites/${editorInvite.data.token}/accept`, 'POST');
+      assert.equal(joined.status, 200);
+      assert.equal(joined.data.role, 'editor');
+      assert.equal((await call(asCarol, `/api/invites/${editorInvite.data.token}/accept`, 'POST')).data.role, 'editor'); // no-op
+      assert.equal((await call(asCarol, `/api/invites/${editorInvite.data.token}`)).data.already_member, true);
+      assert.deepEqual((await call(asCarol, '/api/trips')).data.map((trip) => [trip.id, trip.role]), [[aliceTrip, 'editor']]);
+      assert.equal((await request(`/api/trips/${aliceTrip}`)).data.role, 'owner');
+
+      // Editors work on the plan and expenses, but not on the trip itself, members or invites.
+      const dinner = await call(asCarol, '/api/activities', 'POST', { trip_id: aliceTrip, category: 'food', title: 'Carol dinner', activity_date: '2027-06-03' });
+      assert.equal(dinner.status, 201);
+      assert.equal(dinner.data.user_id, carol.id);
+      assert.ok((await request(`/api/activities?trip_id=${aliceTrip}`)).data.some((row) => row.id === dinner.data.id));
+      assert.equal((await call(asCarol, `/api/activities/${dinner.data.id}`, 'PATCH', { cost: 40 })).data.cost, 40);
+      const taxi = await call(asCarol, '/api/expenses', 'POST', { trip_id: aliceTrip, title: 'Taxi', amount: 12, category: 'transport', expense_date: '2027-06-03' });
+      assert.equal(taxi.status, 201);
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}`, 'PATCH', { title: 'Mine now' })).status, 403);
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}`, 'DELETE')).status, 403);
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}/invites`, 'POST', { role: 'viewer' })).status, 403);
+
+      // A single-use viewer link: Dave can read but not change; Erin is too late.
+      const viewerInvite = await post(`/api/trips/${aliceTrip}/invites`, { role: 'viewer', max_uses: 1, expires_in_days: 1 });
+      assert.equal((await call(asDave, `/api/invites/${viewerInvite.data.token}/accept`, 'POST')).data.role, 'viewer');
+      assert.equal((await call(asErin, `/api/invites/${viewerInvite.data.token}/accept`, 'POST')).status, 404);
+      assert.equal((await call(asDave, `/api/activities/${dinner.data.id}`)).data.title, 'Carol dinner');
+      assert.equal((await call(asDave, `/api/expenses?trip_id=${aliceTrip}`)).data.some((row) => row.title === 'Taxi'), true);
+      assert.equal((await call(asDave, '/api/activities', 'POST', { trip_id: aliceTrip, category: 'food', title: 'No', activity_date: '2027-06-03' })).status, 403);
+      assert.equal((await call(asDave, `/api/activities/${dinner.data.id}`, 'DELETE')).status, 403);
+      assert.equal((await call(asDave, `/api/expenses/${taxi.data.id}`, 'PATCH', { amount: 1 })).status, 403);
+      assert.equal((await call(asErin, `/api/activities/${dinner.data.id}`)).status, 404);
+      assert.equal((await call(asErin, `/api/activities?trip_id=${aliceTrip}`)).status, 404);
+      assert.deepEqual((await call(asErin, '/api/activities')).data, []);
+
+      // Diary entries are private unless shared with the trip; only the author changes them.
+      const secret = await call(asDave, '/api/diary-entries', 'POST', { trip_id: aliceTrip, title: 'Dave private' });
+      const shared = await call(asDave, '/api/diary-entries', 'POST', { trip_id: aliceTrip, title: 'Dave shared', visibility: 'trip' });
+      assert.equal(secret.data.visibility, 'private');
+      const aliceSees = (await request(`/api/diary-entries?trip_id=${aliceTrip}`)).data.map((row) => row.title);
+      assert.ok(aliceSees.includes('Dave shared') && !aliceSees.includes('Dave private'));
+      assert.equal((await request(`/api/diary-entries/${secret.data.id}`)).status, 404);
+      assert.equal((await request(`/api/diary-entries/${shared.data.id}`)).data.title, 'Dave shared');
+      assert.equal((await patch(`/api/diary-entries/${shared.data.id}`, { title: 'Edited by Alice' })).status, 404);
+      assert.equal((await call(asErin, `/api/diary-entries/${shared.data.id}`)).status, 404);
+
+      // Members list; the owner changes roles and removes people; members can leave.
+      const members = (await call(asDave, `/api/trips/${aliceTrip}/members`)).data;
+      assert.deepEqual(members.map((member) => [member.email, member.role]), [['alice@example.com', 'owner'], ['carol@example.com', 'editor'], ['dave@example.com', 'viewer']]);
+      const aliceId = members[0].user_id;
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}/members/${dave.id}`, 'PATCH', { role: 'editor' })).status, 403);
+      assert.equal((await patch(`/api/trips/${aliceTrip}/members/${aliceId}`, { role: 'viewer' })).status, 400);
+      assert.equal((await patch(`/api/trips/${aliceTrip}/members/${carol.id}`, { role: 'viewer' })).data.role, 'viewer');
+      assert.equal((await call(asCarol, `/api/activities/${dinner.data.id}`, 'PATCH', { cost: 1 })).status, 403);
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}/members/${dave.id}`, 'DELETE')).status, 403);
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}/members/${aliceId}`, 'DELETE')).status, 400);
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}/members/${carol.id}`, 'DELETE')).status, 204); // leaves
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}`)).status, 404);
+      assert.equal((await del(`/api/trips/${aliceTrip}/members/${dave.id}`)).status, 204);
+      assert.equal((await call(asDave, `/api/diary-entries/${shared.data.id}`)).data.title, 'Dave shared'); // still their own entry
+      assert.equal((await call(asDave, `/api/activities/${dinner.data.id}`)).status, 404);
+
+      // A revoked link stops working.
+      assert.equal((await call(asCarol, `/api/trips/${aliceTrip}/invites/${editorInvite.data.id}`, 'DELETE')).status, 404);
+      assert.equal((await del(`/api/trips/${aliceTrip}/invites/${editorInvite.data.id}`)).status, 204);
+      assert.equal((await call(asErin, `/api/invites/${editorInvite.data.token}/accept`, 'POST')).status, 404);
+
+      // Carol's items stay in Alice's trip after she left; the cascade test below removes them with the trip.
+      assert.equal(await Activity.countDocuments({ _id: dinner.data.id }), 1);
+      assert.equal(await TripMember.countDocuments({ trip_id: aliceTrip }), 0);
+      await post(`/api/trips/${aliceTrip}/invites`, { role: 'viewer' }); // removed with the trip below
+    });
     await t.test('export returns all of my data and nothing of others', async () => {
       const response = await fetch(`${base}/api/me/export`, { headers: { Authorization: `Bearer ${token}` } });
       assert.equal(response.status, 200);
@@ -284,10 +383,13 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await post('/api/auth/login', { email: 'alice@example.com', password: 'correct-password' }, { as: null })).status, 401);
       assert.equal((await post('/api/auth/login', { email: 'alice@example.com', password: 'brand-new-password' }, { as: null })).status, 200);
     });
-    await t.test('deleting a trip deletes its plan items, expenses and diary entries', async () => {
+    await t.test('deleting a trip deletes everything in it, from all members, plus its invites', async () => {
       await post('/api/diary-entries', { title: 'Last day', trip_id: aliceTrip });
+      const carol = await User.findOne({ email: 'carol@example.com' });
+      assert.ok(await Activity.exists({ trip_id: aliceTrip, user_id: carol._id })); // another member's item
+      assert.ok(await TripInvite.countDocuments({ trip_id: aliceTrip }) >= 1);
       assert.equal((await del(`/api/trips/${aliceTrip}`)).status, 204);
-      for (const model of [Activity, Expense, DiaryEntry]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0);
+      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
       assert.equal(await Activity.countDocuments({ trip_id: bobTrip._id }), 1);
     });
     await t.test('deleting the account needs the password and removes all of my data only', async () => {
@@ -298,7 +400,8 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await request('/api/me')).status, 401);
       for (const model of [Trip, Activity, Expense, DiaryEntry, Country, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
       assert.equal(await Profile.countDocuments({ _id: aliceId }), 0);
-      assert.equal(await User.countDocuments(), 1); // Bob
+      assert.equal(await User.countDocuments({ email: 'alice@example.com' }), 0);
+      assert.ok(await User.exists({ _id: bob._id }));
       assert.equal(await Trip.countDocuments({ user_id: bob._id }), 1);
       assert.equal((await post('/api/auth/login', { email: 'alice@example.com', password: 'brand-new-password' }, { as: null })).status, 401);
     });

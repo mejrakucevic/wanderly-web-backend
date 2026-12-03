@@ -68,11 +68,11 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | DELETE | `/api/auth/account` | Delete the account and all its data: `{ password }` |
 | GET | `/api/me` | Current verified user ID and email |
 | GET | `/api/me/export` | Download all my data as a JSON file (account, profile, trips, plan, expenses, diary, countries, locations) |
-| GET | `/api/trips?limit=20&offset=0` | List owned trips, newest first |
-| GET | `/api/trips/:id` | Get owned trip |
+| GET | `/api/trips?limit=20&offset=0` | List my trips and trips shared with me, newest first; each has `role` (`owner`, `editor`, `viewer`) |
+| GET | `/api/trips/:id` | Get a trip I can access, with my `role` |
 | POST | `/api/trips` | Create a trip; server supplies owner |
-| PATCH | `/api/trips/:id` | Update allowed trip fields |
-| DELETE | `/api/trips/:id` | Delete owned trip, with its plan items, expenses and diary entries |
+| PATCH | `/api/trips/:id` | Update trip fields (owner only) |
+| DELETE | `/api/trips/:id` | Delete the trip (owner only), with all members' plan items, expenses, diary entries, members and invites |
 | GET | `/api/diary-entries?trip_id=ID&limit=20&offset=0` | List owned diary entries; trip filter optional |
 | GET | `/api/diary-entries/:id` | Get owned diary entry |
 | POST | `/api/diary-entries` | Create entry referencing an owned trip |
@@ -100,8 +100,32 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/locations` | Save a place: `{ name, latitude, longitude, city?, country?, country_code?, status?, visited_at?, notes? }` |
 | PATCH | `/api/locations/:id` | Update an owned place; moving to `wishlist` clears `visited_at` |
 | DELETE | `/api/locations/:id` | Delete an owned place; linked plan items and diary entries keep existing without the link |
+| GET | `/api/trips/:id/members` | Owner and members with email and role (any member) |
+| PATCH | `/api/trips/:id/members/:userId` | Change a member's role: `{ role: "editor" | "viewer" }` (owner only) |
+| DELETE | `/api/trips/:id/members/:userId` | Remove a member (owner), or leave the trip with your own user ID |
+| POST | `/api/trips/:id/invites` | Create an invite link: `{ role, expires_in_days? (1–30, default 7), max_uses? }` (owner only); returns the secret `token` once |
+| GET | `/api/trips/:id/invites` | Active invite links, without tokens (owner only) |
+| DELETE | `/api/trips/:id/invites/:inviteId` | Revoke an invite link (owner only) |
+| GET | `/api/invites/:token` | Preview an invite: trip, role, `already_member` |
+| POST | `/api/invites/:token/accept` | Join the trip; someone already in it keeps their role |
 
 Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
+
+## Sharing trips
+
+A trip has one **owner** (`trips.user_id`) and any number of members in `trip_members`:
+
+| Role | Can do |
+| --- | --- |
+| owner | Everything: edit and delete the trip, manage members and invite links |
+| editor | Read the trip; create, change and delete plan items and expenses |
+| viewer | Read the trip, its plan and expenses |
+
+- **Invite links.** The owner creates an invite and gets a secret `token` once. The site builds a link from it, e.g. `https://your-site/invite/<token>`, which can be shared anywhere. The person signs in, previews the trip (`GET /api/invites/:token`) and joins (`POST /api/invites/:token/accept`). Only a SHA-256 hash of the token is stored. Links expire after `expires_in_days` (MongoDB TTL index), can be limited with `max_uses` (counted atomically), and can be revoked.
+- **No access means 404.** Someone who is not in the trip gets 404, never 403, so they cannot even find out that the trip exists. A member whose role is too low gets 403.
+- **Diary entries stay personal.** Any member, viewers included, can write diary entries for the trip. They are `private` by default; with `visibility: "trip"` every member can read them. Only the author can change or delete an entry.
+- `user_id` on plan items and expenses records who added them.
+- **Leaving.** When a member leaves or is removed, what they added to the plan stays in the trip, and their own diary entries stay theirs.
 
 ## MongoDB collections
 
@@ -115,6 +139,8 @@ Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD
 | `expenses` | `Expense` | |
 | `diary_entries` | `DiaryEntry` | |
 | `user_countries` | `Country` | Unique per `user_id` + `country_code` |
+| `trip_members` | `TripMember` | Members of shared trips (`editor`/`viewer`); unique per `trip_id` + `user_id` |
+| `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
 Dates such as `start_date` are stored as `YYYY-MM-DD` strings, so they compare and sort correctly and are returned exactly as sent. Indexes are created at startup.

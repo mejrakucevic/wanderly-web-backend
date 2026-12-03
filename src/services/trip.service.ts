@@ -1,43 +1,50 @@
-import { Activity, DiaryEntry, Expense, Trip } from '../models/index.js';
+import { Activity, DiaryEntry, Expense, Trip, TripInvite, TripMember } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
 import type { Page } from '../validators/common.validator.js';
 import type { CreateTrip, UpdateTrip } from '../validators/trip.validator.js';
+import { requireTripRole, withRole } from './access.service.js';
 
-const NOT_FOUND = 'Trip not found.';
 const UPDATE_OPTIONS = { returnDocument: 'after', runValidators: true } as const;
 
 function checkDateOrder(start: string, end: string) {
   if (end < start) throw new ApiError(400, 'The end date cannot be before the start date.');
 }
 
-export function listTrips(userId: string, { limit, offset }: Page) {
-  return Trip.find({ user_id: userId }).sort({ created_at: -1, _id: 1 }).skip(offset).limit(limit);
+/** Trips the user owns and trips shared with them, newest first, each with the user's role. */
+export async function listTrips(userId: string, { limit, offset }: Page) {
+  const memberships = await TripMember.find({ user_id: userId }).select('trip_id role').lean();
+  const roles = new Map(memberships.map((member) => [String(member.trip_id), member.role as 'editor' | 'viewer']));
+  const trips = await Trip.find({ $or: [{ user_id: userId }, { _id: { $in: [...roles.keys()] } }] })
+    .sort({ created_at: -1, _id: 1 }).skip(offset).limit(limit);
+  return trips.map((trip) => withRole(trip, String(trip.user_id) === userId ? 'owner' : roles.get(trip.id as string)!));
 }
 
 export async function getTrip(userId: string, id: string) {
-  const trip = await Trip.findOne({ _id: id, user_id: userId });
-  if (!trip) throw new ApiError(404, NOT_FOUND);
-  return trip;
+  const { trip, role } = await requireTripRole(userId, id, 'viewer');
+  return withRole(trip, role);
 }
 
 export async function createTrip(userId: string, input: CreateTrip) {
   checkDateOrder(input.start_date, input.end_date);
-  return Trip.create({ ...input, user_id: userId });
+  return withRole(await Trip.create({ ...input, user_id: userId }), 'owner');
 }
 
+/** Only the owner changes the trip itself; editors work on its plan and expenses. */
 export async function updateTrip(userId: string, id: string, input: UpdateTrip) {
-  const existing = await Trip.findOne({ _id: id, user_id: userId }).select('start_date end_date').lean();
-  if (!existing) throw new ApiError(404, NOT_FOUND);
+  const { trip: existing } = await requireTripRole(userId, id, 'owner');
   checkDateOrder(input.start_date ?? existing.start_date, input.end_date ?? existing.end_date);
-  const trip = await Trip.findOneAndUpdate({ _id: id, user_id: userId }, { $set: input }, UPDATE_OPTIONS);
-  if (!trip) throw new ApiError(404, NOT_FOUND);
-  return trip;
+  const trip = await Trip.findByIdAndUpdate(id, { $set: input }, UPDATE_OPTIONS);
+  if (!trip) throw new ApiError(404, 'Trip not found.');
+  return withRole(trip, 'owner');
 }
 
-/** Deleting a trip also deletes its plan items, expenses and diary entries. */
+/** Deleting a trip also deletes everything in it (from all members), its members and its invites. */
 export async function deleteTrip(userId: string, id: string) {
-  const trip = await Trip.findOneAndDelete({ _id: id, user_id: userId });
-  if (!trip) throw new ApiError(404, NOT_FOUND);
-  const linked = { trip_id: trip._id, user_id: userId };
-  await Promise.all([Activity.deleteMany(linked), Expense.deleteMany(linked), DiaryEntry.deleteMany(linked)]);
+  const { trip } = await requireTripRole(userId, id, 'owner');
+  await Trip.deleteOne({ _id: trip._id });
+  const linked = { trip_id: trip._id };
+  await Promise.all([
+    Activity.deleteMany(linked), Expense.deleteMany(linked), DiaryEntry.deleteMany(linked),
+    TripMember.deleteMany(linked), TripInvite.deleteMany(linked),
+  ]);
 }
