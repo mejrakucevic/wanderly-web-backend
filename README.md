@@ -108,6 +108,11 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | DELETE | `/api/trips/:id/invites/:inviteId` | Revoke an invite link (owner only) |
 | GET | `/api/invites/:token` | Preview an invite: trip, role, `already_member` |
 | POST | `/api/invites/:token/accept` | Join the trip; someone already in it keeps their role |
+| POST | `/api/trips/:id/share-links` | Create a public read-only link: `{ label?, show_plan? (default true), show_diary? (default false), expires_in_days? (1–365; leave out for no expiry) }` (owner only); returns the secret `token` once |
+| GET | `/api/trips/:id/share-links` | Active share links with `view_count` and `last_viewed_at`, without tokens (owner only) |
+| PATCH | `/api/trips/:id/share-links/:linkId` | Change `label`, `show_plan`, `show_diary` (owner only) |
+| DELETE | `/api/trips/:id/share-links/:linkId` | Revoke a share link (owner only) |
+| GET | `/api/public/trips/:token` | **No sign-in.** Public view of a shared trip: `{ trip, plan, diary }` |
 
 Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
 
@@ -123,9 +128,19 @@ A trip has one **owner** (`trips.user_id`) and any number of members in `trip_me
 
 - **Invite links.** The owner creates an invite and gets a secret `token` once. The site builds a link from it, e.g. `https://your-site/invite/<token>`, which can be shared anywhere. The person signs in, previews the trip (`GET /api/invites/:token`) and joins (`POST /api/invites/:token/accept`). Only a SHA-256 hash of the token is stored. Links expire after `expires_in_days` (MongoDB TTL index), can be limited with `max_uses` (counted atomically), and can be revoked.
 - **No access means 404.** Someone who is not in the trip gets 404, never 403, so they cannot even find out that the trip exists. A member whose role is too low gets 403.
-- **Diary entries stay personal.** Any member, viewers included, can write diary entries for the trip. They are `private` by default; with `visibility: "trip"` every member can read them. Only the author can change or delete an entry.
+- **Diary entries stay personal.** Any member, viewers included, can write diary entries for the trip. `visibility` is `private` by default (only the author), `trip` (every member) or `public` (every member, and visitors of share links that show the diary). Only the author can change or delete an entry.
 - `user_id` on plan items and expenses records who added them.
 - **Leaving.** When a member leaves or is removed, what they added to the plan stays in the trip, and their own diary entries stay theirs.
+
+### Public share links ("follow my trip")
+
+The owner can create read-only links for people without an account, e.g. family. The site builds a page from the token, e.g. `https://your-site/t/<token>`, which calls `GET /api/public/trips/:token`.
+
+- **What the page shows:** the trip (title, destination, dates, description, cover image), the plan when `show_plan` is on, and the diary when `show_diary` is on. The diary only includes entries their author marked `public`.
+- **What it never shows:** the response is built field by field, never from a whole document. It has no IDs, emails, members, costs, expenses, budget, saved places or non-public diary entries.
+- **Revoking and expiry:** links have an optional expiry and are revoked by deleting them. As with invites, only a SHA-256 hash of the token is stored.
+- **Protection:** the public route is limited to 60 requests per minute per IP. Responses send `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
+- **Views:** the owner sees how often each link was opened (`view_count`, `last_viewed_at`).
 
 ## MongoDB collections
 
@@ -141,6 +156,7 @@ A trip has one **owner** (`trips.user_id`) and any number of members in `trip_me
 | `user_countries` | `Country` | Unique per `user_id` + `country_code` |
 | `trip_members` | `TripMember` | Members of shared trips (`editor`/`viewer`); unique per `trip_id` + `user_id` |
 | `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
+| `trip_share_links` | `ShareLink` | Public read-only links: SHA-256 `token_hash`, `show_plan`/`show_diary`, view counter; optional TTL on `expires_at` |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
 Dates such as `start_date` are stored as `YYYY-MM-DD` strings, so they compare and sort correctly and are returned exactly as sent. Indexes are created at startup.

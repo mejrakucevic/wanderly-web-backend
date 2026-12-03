@@ -8,6 +8,8 @@ import { requireOwnedLocation } from './ownership.service.js';
 const NOT_FOUND = 'Diary entry not found.';
 const LINKED_TRIP_NOT_FOUND = 'The linked trip was not found.';
 const UPDATE_OPTIONS = { returnDocument: 'after', runValidators: true } as const;
+// Entries other members can read: shared with the trip, or public (share links) which includes the trip.
+const SHARED: ('trip' | 'public')[] = ['trip', 'public'];
 
 /**
  * The diary is personal: everyone writes their own entries, which stay private unless the
@@ -17,9 +19,9 @@ export async function listEntries(userId: string, { limit, offset }: Page, tripI
   let filter;
   if (tripId) {
     await requireTripRole(userId, tripId, 'viewer');
-    filter = { trip_id: tripId, $or: [{ user_id: userId }, { visibility: 'trip' as const }] };
+    filter = { trip_id: tripId, $or: [{ user_id: userId }, { visibility: { $in: SHARED } }] };
   } else {
-    filter = { $or: [{ user_id: userId }, { trip_id: { $in: await accessibleTripIds(userId) }, visibility: 'trip' as const }] };
+    filter = { $or: [{ user_id: userId }, { trip_id: { $in: await accessibleTripIds(userId) }, visibility: { $in: SHARED } }] };
   }
   return DiaryEntry.find(filter).sort({ entry_date: -1, _id: 1 }).skip(offset).limit(limit);
 }
@@ -29,7 +31,7 @@ export async function getEntry(userId: string, id: string) {
   if (!entry) throw new ApiError(404, NOT_FOUND);
   if (String(entry.user_id) === userId) return entry;
   // Another member's entry: only when shared with the trip and the user still has access to the trip.
-  if (entry.visibility === 'trip' && (await getTripAccess(userId, String(entry.trip_id)))) return entry;
+  if (entry.visibility !== 'private' && (await getTripAccess(userId, String(entry.trip_id)))) return entry;
   throw new ApiError(404, NOT_FOUND);
 }
 

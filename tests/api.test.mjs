@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
+import { Activity, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
 const MONGODB_URI = process.env.MONGODB_TEST_URI ?? `mongodb://127.0.0.1:27017/wanderly_test_${process.pid}`;
@@ -54,7 +54,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 48); // 47 API routes + /health
+      assert.equal(operations.length, 53); // 52 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -357,6 +357,59 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal(await TripMember.countDocuments({ trip_id: aliceTrip }), 0);
       await post(`/api/trips/${aliceTrip}/invites`, { role: 'viewer' }); // removed with the trip below
     });
+    await t.test('public share links: owner-only, read-only, nothing private leaks, revocable', async () => {
+      const bobToken = jwt.sign({ email: bob.email, ver: 0 }, auth.jwtSecret, { subject: bob.id, jwtid: 'bob-share', expiresIn: '1h' });
+      assert.equal((await request(`/api/trips/${aliceTrip}/share-links`, { as: bobToken, method: 'POST', body: {} })).status, 404);
+      const link = await post(`/api/trips/${aliceTrip}/share-links`, { label: 'Family' });
+      assert.equal(link.status, 201);
+      assert.match(link.data.token, /^[A-Za-z0-9_-]{43}$/);
+      assert.deepEqual([link.data.show_plan, link.data.show_diary, link.data.expires_at, link.data.token_hash], [true, false, null, undefined]);
+      const listed = (await request(`/api/trips/${aliceTrip}/share-links`)).data;
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0].token, undefined);
+      assert.equal(listed[0].token_hash, undefined);
+
+      await post('/api/diary-entries', { trip_id: aliceTrip, title: 'Public postcard', content: 'Sunny!', visibility: 'public' });
+      await post('/api/diary-entries', { trip_id: aliceTrip, title: 'Private thoughts' });
+
+      // A visitor needs no account.
+      const view = async (token) => {
+        const response = await fetch(`${base}/api/public/trips/${token}`);
+        return { status: response.status, headers: response.headers, data: await response.json() };
+      };
+      const first = await view(link.data.token);
+      assert.equal(first.status, 200);
+      assert.equal(first.headers.get('cache-control'), 'no-store');
+      assert.match(first.headers.get('x-robots-tag'), /noindex/);
+      assert.equal(first.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(first.data.trip.title, 'Summer');
+      assert.ok(first.data.plan.some((item) => item.title === 'Hotel Alfama'));
+      assert.equal(first.data.diary, null);
+      const text = JSON.stringify(first.data);
+      for (const hidden of ['"id"', 'user_id', 'trip_id', 'location_id', 'cost', 'budget', 'amount', 'Taxi', '@example.com', 'Private thoughts']) {
+        assert.ok(!text.includes(hidden), `public view must not contain ${hidden}`);
+      }
+
+      // The owner turns on the diary: only entries marked public appear.
+      assert.equal((await patch(`/api/trips/${aliceTrip}/share-links/${link.data.id}`, { show_diary: true, show_plan: false })).data.show_diary, true);
+      const second = await view(link.data.token);
+      assert.deepEqual(second.data.diary.map((entry) => entry.title), ['Public postcard']);
+      assert.equal(second.data.plan, null);
+      assert.equal((await request(`/api/trips/${aliceTrip}/share-links`)).data[0].view_count, 2);
+      assert.equal((await request(`/api/trips/${aliceTrip}/share-links/${link.data.id}`, { as: bobToken, method: 'PATCH', body: { show_plan: true } })).status, 404);
+
+      // Unknown, malformed, expired and deleted links stop working.
+      assert.equal((await view('x'.repeat(43))).status, 404);
+      assert.equal((await view('short')).status, 400);
+      const shortLived = await post(`/api/trips/${aliceTrip}/share-links`, { expires_in_days: 1 });
+      assert.ok(new Date(shortLived.data.expires_at) > new Date());
+      await ShareLink.updateOne({ _id: shortLived.data.id }, { expires_at: new Date(Date.now() - 1000) });
+      assert.equal((await view(shortLived.data.token)).status, 404);
+      assert.equal((await post(`/api/trips/${aliceTrip}/share-links`, { expires_in_days: 0 })).status, 400);
+      assert.equal((await del(`/api/trips/${aliceTrip}/share-links/${link.data.id}`)).status, 204);
+      assert.equal((await view(link.data.token)).status, 404);
+      await post(`/api/trips/${aliceTrip}/share-links`, {}); // removed with the trip below
+    });
     await t.test('export returns all of my data and nothing of others', async () => {
       const response = await fetch(`${base}/api/me/export`, { headers: { Authorization: `Bearer ${token}` } });
       assert.equal(response.status, 200);
@@ -389,7 +442,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.ok(await Activity.exists({ trip_id: aliceTrip, user_id: carol._id })); // another member's item
       assert.ok(await TripInvite.countDocuments({ trip_id: aliceTrip }) >= 1);
       assert.equal((await del(`/api/trips/${aliceTrip}`)).status, 204);
-      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
+      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite, ShareLink]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
       assert.equal(await Activity.countDocuments({ trip_id: bobTrip._id }), 1);
     });
     await t.test('deleting the account needs the password and removes all of my data only', async () => {

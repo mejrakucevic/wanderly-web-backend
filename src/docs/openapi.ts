@@ -3,6 +3,7 @@ import { createActivity, updateActivity } from '../validators/activity.validator
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
 import { createLocation, updateLocation } from '../validators/location.validator.js';
 import { createInvite, updateMember } from '../validators/member.validator.js';
+import { createShareLink, updateShareLink } from '../validators/share-link.validator.js';
 import { createCountry, updateCountry } from '../validators/country.validator.js';
 import { createDiary, updateDiary } from '../validators/diary.validator.js';
 import { createExpense, updateExpense } from '../validators/expense.validator.js';
@@ -144,6 +145,20 @@ export const openApiDocument = {
     '/api/invites/{token}/accept': {
       parameters: [inviteTokenParameter],
       post: { tags: ['Sharing'], summary: 'Join the trip with this invite', responses: { 200: ok('The trip with your role'), ...errors, 404: errorResponse('Invalid or expired invite') } },
+    },
+    '/api/trips/{id}/share-links': {
+      parameters: [idParameter],
+      get: { tags: ['Sharing'], summary: 'List public share links with view counts (owner only; tokens are not shown again)', responses: { 200: ok('Array of share links'), ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip not found') } },
+      post: { tags: ['Sharing'], summary: 'Create a public read-only link (owner only); the token is shown only once', requestBody: body(createShareLink, { label: 'Family', show_plan: true, show_diary: true }), responses: { 201: ok('Share link with its secret token'), ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip not found') } },
+    },
+    '/api/trips/{id}/share-links/{linkId}': {
+      parameters: [idParameter, { ...idParameter, name: 'linkId' }],
+      patch: { tags: ['Sharing'], summary: 'Change what a share link shows (owner only)', requestBody: body(updateShareLink, { show_diary: false }), responses: { 200: ok('Updated share link'), ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip or link not found') } },
+      delete: { tags: ['Sharing'], summary: 'Delete (revoke) a share link (owner only)', responses: { 204: { description: 'Revoked' }, ...errors, 403: errorResponse('Not the owner'), 404: errorResponse('Trip or link not found') } },
+    },
+    '/api/public/trips/{token}': {
+      parameters: [{ ...inviteTokenParameter, description: 'Secret token from the share link' }],
+      get: { tags: ['Sharing'], summary: 'Public view of a shared trip (no sign-in): trip, plan and public diary entries', security: [], responses: { 200: ok('{ trip, plan, diary } without costs, IDs or private data'), 400: errors[400], 404: errorResponse('Invalid or expired link'), 429: errorResponse('Too many requests') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },
