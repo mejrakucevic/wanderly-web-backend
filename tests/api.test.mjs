@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
+import { setRateProvider } from '../dist/services/fx.service.js';
 import { Activity, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
@@ -54,7 +55,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 53); // 52 API routes + /health
+      assert.equal(operations.length, 56); // 55 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -356,6 +357,102 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal(await Activity.countDocuments({ _id: dinner.data.id }), 1);
       assert.equal(await TripMember.countDocuments({ trip_id: aliceTrip }), 0);
       await post(`/api/trips/${aliceTrip}/invites`, { role: 'viewer' }); // removed with the trip below
+    });
+    await t.test('group expenses: splits, currencies, balances, settle-up and payments', async () => {
+      // Fixed exchange rates instead of the network; count calls to check the cache.
+      const rates = { BAMEUR: 0.5113, USDEUR: 0.9, EURBAM: 1.95583, USDBAM: 1.76 };
+      let calls = 0;
+      setRateProvider(async (from, to, date) => {
+        calls += 1;
+        if (!rates[from + to]) throw new Error('rate service down');
+        return { rate: rates[from + to], date: date ?? '2026-12-03' };
+      });
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: user.token_version ?? 0 }, auth.jwtSecret, { subject: user.id, jwtid: `g-${user.id}`, expiresIn: '1h' });
+      const [carol, dave] = await Promise.all([User.findOne({ email: 'carol@example.com' }), User.findOne({ email: 'dave@example.com' })]);
+      const asCarol = tokenFor(carol), asDave = tokenFor(dave);
+      const aliceId = (await request('/api/me')).data.id;
+      const trip = (await post('/api/trips', { ...validTrip, title: 'Group trip', currency: 'EUR' })).data;
+      const editorLink = (await post(`/api/trips/${trip.id}/invites`, { role: 'editor' })).data.token;
+      const viewerLink = (await post(`/api/trips/${trip.id}/invites`, { role: 'viewer' })).data.token;
+      await request(`/api/invites/${editorLink}/accept`, { as: asCarol, method: 'POST' });
+      await request(`/api/invites/${viewerLink}/accept`, { as: asDave, method: 'POST' });
+      const expense = (body, as = token) => request('/api/expenses', { as, method: 'POST', body: { trip_id: trip.id, category: 'food', expense_date: '2027-06-02', ...body } });
+
+      // Alice pays 90 EUR for three; Carol pays 100 BAM for two (converted to EUR with the day's rate).
+      const dinner = await expense({ title: 'Dinner', amount: 90, split: { type: 'equal', user_ids: [aliceId, carol.id, dave.id] } });
+      assert.equal(dinner.status, 201);
+      assert.deepEqual(dinner.data.shares.map((share) => share.amount), [30, 30, 30]);
+      assert.deepEqual([dinner.data.currency, dinner.data.paid_by, dinner.data.amount_in_base, dinner.data.fx.source], ['EUR', aliceId, 90, 'same']);
+      const taxi = await expense({ title: 'Taxi', amount: 100, currency: 'BAM', category: 'transport', split: { type: 'equal', user_ids: [aliceId, carol.id] } }, asCarol);
+      assert.equal(taxi.status, 201);
+      assert.deepEqual([taxi.data.paid_by, taxi.data.amount_in_base, taxi.data.fx.rate, taxi.data.fx.source], [carol.id, 51.13, 0.5113, 'frankfurter']);
+      assert.deepEqual(taxi.data.shares.map((share) => [share.amount, share.amount_in_base]), [[50, 25.57], [50, 25.56]]); // cents add up exactly
+
+      // Cents are never lost: 10 EUR for three people.
+      const coffee = await expense({ title: 'Coffee', amount: 10, split: { type: 'equal', user_ids: [aliceId, carol.id, dave.id] } });
+      assert.deepEqual(coffee.data.shares.map((share) => share.amount), [3.34, 3.33, 3.33]);
+      const percent = await expense({ title: 'Tour', amount: 50, split: { type: 'percent', shares: [{ user_id: aliceId, percent: 60 }, { user_id: carol.id, percent: 40 }] } });
+      assert.deepEqual(percent.data.shares.map((share) => share.amount), [30, 20]);
+      assert.equal((await patch(`/api/expenses/${percent.data.id}`, { amount: 100 })).data.shares[1].amount, 40); // same percentages
+      const exact = await expense({ title: 'Tickets', amount: 25, split: { type: 'exact', shares: [{ user_id: aliceId, amount: 15 }, { user_id: dave.id, amount: 10 }] } });
+      assert.equal(exact.status, 201);
+      assert.equal((await patch(`/api/expenses/${exact.data.id}`, { amount: 30 })).status, 400); // exact amounts must be sent again
+      for (const id of [coffee.data.id, percent.data.id, exact.data.id]) assert.equal((await del(`/api/expenses/${id}`)).status, 204);
+
+      // Invalid splits are rejected.
+      const bad = async (body) => (await expense({ title: 'Bad', amount: 20, ...body })).status;
+      assert.equal(await bad({ split: { type: 'exact', shares: [{ user_id: aliceId, amount: 5 }] } }), 400);
+      assert.equal(await bad({ split: { type: 'percent', shares: [{ user_id: aliceId, percent: 50 }] } }), 400);
+      assert.equal(await bad({ split: { type: 'equal', user_ids: [aliceId, bob.id] } }), 400); // Bob is not in the trip
+      assert.equal(await bad({ split: { type: 'equal', user_ids: [aliceId, aliceId] } }), 400);
+      assert.equal(await bad({ paid_by: bob.id }), 400);
+      assert.equal(await bad({ amount: 1.234 }), 400);
+      assert.equal(await bad({ currency: 'JPY', amount: 1.5 }), 400); // yen has no cents
+      assert.equal(await bad({ currency: 'euro' }), 400);
+      assert.equal((await expense({ title: 'No', amount: 5 }, asDave)).status, 403); // viewers do not add spending
+
+      // Balances in the trip currency, and the payments that settle them.
+      const balances = async () => (await request(`/api/trips/${trip.id}/balances`)).data;
+      const byUser = (data) => Object.fromEntries(data.members.map((m) => [m.email.split('@')[0], [m.paid, m.share, m.balance]]));
+      let result = await balances();
+      assert.equal(result.currency, 'EUR');
+      assert.equal(result.total_spent, 141.13);
+      assert.deepEqual(byUser(result), { alice: [90, 55.57, 34.43], carol: [51.13, 55.56, -4.43], dave: [0, 30, -30] });
+      assert.deepEqual(result.settle_up.map((p) => [p.from_email, p.to_email, p.amount]), [['dave@example.com', 'alice@example.com', 30], ['carol@example.com', 'alice@example.com', 4.43]]);
+      assert.equal((await request(`/api/trips/${trip.id}/balances`, { as: tokenFor(bob) })).status, 404);
+
+      // Dave (viewer) records paying Alice back; he cannot record other people's payments.
+      const settle = (body, as = asDave) => request(`/api/trips/${trip.id}/settlements`, { as, method: 'POST', body });
+      const paid = await settle({ to_user_id: aliceId, amount: 30 });
+      assert.equal(paid.status, 201);
+      assert.deepEqual([paid.data.is_settlement, paid.data.paid_by, paid.data.title], [true, dave.id, 'Settlement']);
+      assert.equal((await settle({ from_user_id: carol.id, to_user_id: aliceId, amount: 4.43 })).status, 403);
+      assert.equal((await settle({ to_user_id: dave.id, amount: 1 })).status, 400);
+      result = await balances();
+      assert.equal(result.total_spent, 141.13); // a payback is not spending
+      assert.deepEqual(byUser(result).dave, [0, 30, 0]);
+      assert.deepEqual(result.settle_up.map((p) => [p.from_email, p.amount]), [['carol@example.com', 4.43]]);
+
+      // A rate typed in by hand; the rate endpoint and its cache.
+      const souvenir = await expense({ title: 'Souvenir', amount: 10, currency: 'USD', exchange_rate: 0.92 });
+      assert.deepEqual([souvenir.data.amount_in_base, souvenir.data.fx.source], [9.2, 'manual']);
+      const before = calls;
+      const rate = await request('/api/currencies/rate?from=BAM&to=EUR&date=2027-06-02');
+      assert.deepEqual([rate.data.rate, calls], [0.5113, before]); // cached by the taxi expense
+      assert.equal((await request('/api/currencies/rate?from=BAM&to=EUR&date=2026-01-15')).data.rate, 0.5113);
+      assert.equal(calls, before + 1);
+      assert.equal((await request('/api/currencies/rate?from=GBP&to=EUR&date=2026-01-15')).status, 503); // rate service down for this pair
+
+      // Changing the trip currency converts every expense again.
+      assert.equal((await patch(`/api/trips/${trip.id}`, { currency: 'BAM' })).status, 200);
+      result = await balances();
+      assert.equal(result.currency, 'BAM');
+      assert.equal((await request(`/api/expenses/${dinner.data.id}`)).data.amount_in_base, 176.02); // 90 EUR * 1.95583
+      assert.equal((await request(`/api/expenses/${taxi.data.id}`)).data.amount_in_base, 100);
+      assert.equal(result.members.reduce((sum, m) => sum + Math.round(m.balance * 100), 0), 0); // balances still add up to zero
+
+      setRateProvider(null);
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
     });
     await t.test('public share links: owner-only, read-only, nothing private leaks, revocable', async () => {
       const bobToken = jwt.sign({ email: bob.email, ver: 0 }, auth.jwtSecret, { subject: bob.id, jwtid: 'bob-share', expiresIn: '1h' });

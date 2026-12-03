@@ -6,7 +6,7 @@ import { createInvite, updateMember } from '../validators/member.validator.js';
 import { createShareLink, updateShareLink } from '../validators/share-link.validator.js';
 import { createCountry, updateCountry } from '../validators/country.validator.js';
 import { createDiary, updateDiary } from '../validators/diary.validator.js';
-import { createExpense, updateExpense } from '../validators/expense.validator.js';
+import { createExpense, createSettlement, updateExpense } from '../validators/expense.validator.js';
 import { updateProfile } from '../validators/profile.validator.js';
 import { createTrip, updateTrip } from '../validators/trip.validator.js';
 
@@ -80,7 +80,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -160,6 +160,21 @@ export const openApiDocument = {
       parameters: [{ ...inviteTokenParameter, description: 'Secret token from the share link' }],
       get: { tags: ['Sharing'], summary: 'Public view of a shared trip (no sign-in): trip, plan and public diary entries', security: [], responses: { 200: ok('{ trip, plan, diary } without costs, IDs or private data'), 400: errors[400], 404: errorResponse('Invalid or expired link'), 429: errorResponse('Too many requests') } },
     },
+    '/api/trips/{id}/balances': {
+      parameters: [idParameter],
+      get: { tags: ['Group spending'], summary: 'Who paid what, each share, balances and suggested paybacks (in the trip currency)', responses: { 200: ok('{ currency, total_spent, members[], settle_up[] }'), ...errors, 404: errorResponse('Trip not found') } },
+    },
+    '/api/trips/{id}/settlements': {
+      parameters: [idParameter],
+      post: { tags: ['Group spending'], summary: 'Record a payback between two members', requestBody: body(createSettlement, { to_user_id: TRIP_ID, amount: 20 }), responses: { 201: ok('The payment, stored as an expense with is_settlement: true'), ...errors, 403: errorResponse('Viewers can only record their own payments'), 404: errorResponse('Trip not found') } },
+    },
+    '/api/currencies/rate': {
+      get: { tags: ['Group spending'], summary: 'Exchange rate preview (Frankfurter, cached)', parameters: [
+        { name: 'from', in: 'query', required: true, schema: { type: 'string', pattern: '^[A-Z]{3}$' }, example: 'EUR' },
+        { name: 'to', in: 'query', required: true, schema: { type: 'string', pattern: '^[A-Z]{3}$' }, example: 'BAM' },
+        { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
+      ], responses: { 200: ok('{ from, to, date, rate, rate_date, source }'), 400: errors[400], 401: errors[401], 503: errorResponse('Rate service unavailable') } },
+    },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },
       patch: { tags: ['Profile'], summary: 'Update my profile', requestBody: body(updateProfile, { bio: 'Testing the Wanderly API' }), responses: { 200: ok('Updated profile'), ...errors, 409: errorResponse('Username taken') } },
@@ -169,7 +184,7 @@ export const openApiDocument = {
     ...crudPaths({ path: '/api/activities', tag: 'Trip plan', name: 'Plan item', plural: 'plan items', create: createActivity, update: updateActivity,
       examples: { create: { trip_id: TRIP_ID, category: 'stay', icon: 'hostel', title: 'Hostel Alfama', activity_date: '2027-06-01', end_date: '2027-06-04', start_time: '15:00', cost: 120 }, update: { cost: 135.5 } }, listParameters: [...pageParameters, tripIdFilter] }),
     ...crudPaths({ path: '/api/expenses', tag: 'Spending', name: 'Expense', plural: 'expenses', create: createExpense, update: updateExpense,
-      examples: { create: { trip_id: TRIP_ID, title: 'Dinner', amount: 18.5, category: 'food', expense_date: '2027-06-02' }, update: { amount: 21 } }, listParameters: [...pageParameters, tripIdFilter] }),
+      examples: { create: { trip_id: TRIP_ID, title: 'Dinner', amount: 36, currency: 'EUR', category: 'food', expense_date: '2027-06-02' }, update: { amount: 21 } }, listParameters: [...pageParameters, tripIdFilter] }),
     ...crudPaths({ path: '/api/diary-entries', tag: 'Diary', name: 'Diary entry', plural: 'diary entries', create: createDiary, update: updateDiary,
       examples: { create: { trip_id: TRIP_ID, title: 'First day', content: 'Walked through Alfama.', entry_date: '2027-06-01' }, update: { content: 'Walked through Alfama and saw the sunset.' } }, listParameters: [...pageParameters, tripIdFilter] }),
     ...crudPaths({ path: '/api/countries', tag: 'Countries', name: 'Country', plural: 'countries', create: createCountry, update: updateCountry,

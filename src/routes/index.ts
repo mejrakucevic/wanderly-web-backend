@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { createAuthController } from '../controllers/auth.controller.js';
+import * as balance from '../controllers/balance.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
 import type { AuthConfig } from '../types/api.js';
 import activityRoutes from './activity.routes.js';
@@ -32,6 +33,7 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/countries', countryRoutes);
   router.use('/locations', locationRoutes);
   router.use('/invites', inviteRoutes);
+  router.get('/currencies/rate', balance.rate);
   router.use('/profile', profileRoutes);
   return router;
 }
