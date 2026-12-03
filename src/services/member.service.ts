@@ -1,11 +1,10 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { Trip, TripInvite, TripMember, User } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
+import { createSecretToken, hashSecretToken as hashToken } from '../utils/secret-token.js';
 import type { CreateInvite } from '../validators/member.validator.js';
 import { getTripAccess, requireTripRole, withRole } from './access.service.js';
 
 const INVALID_INVITE = 'This invite link is invalid or has expired.';
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
 /** The owner first, then the members, with their email so people know who is in the trip. */
 export async function listMembers(userId: string, tripId: string) {
@@ -47,7 +46,7 @@ export async function removeMember(userId: string, tripId: string, memberId: str
  */
 export async function createInvite(userId: string, tripId: string, input: CreateInvite) {
   const { trip } = await requireTripRole(userId, tripId, 'owner');
-  const token = randomBytes(32).toString('base64url');
+  const token = createSecretToken();
   const invite = await TripInvite.create({
     trip_id: trip._id,
     role: input.role,

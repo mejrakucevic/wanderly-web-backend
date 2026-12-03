@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SECRET_TOKEN_PATTERN } from '../utils/secret-token.js';
 
 const memberRole = z.enum(['editor', 'viewer']);
 
@@ -9,6 +10,5 @@ export const createInvite = z.strictObject({
   // Leave out for a link anyone in a group chat can use until it expires.
   max_uses: z.number().int().min(1).max(100).nullable().optional(),
 });
-// 32 random bytes in base64url.
-export const inviteToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Invalid invite link.');
+export const inviteToken = z.string().regex(SECRET_TOKEN_PATTERN, 'Invalid invite link.');
 export type CreateInvite = z.infer<typeof createInvite>;

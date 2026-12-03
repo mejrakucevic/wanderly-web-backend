@@ -8,8 +8,8 @@ const diaryEntrySchema = new Schema({
   title: { type: String, required: true, maxlength: 150 },
   content: { type: String, default: '', maxlength: 50000 },
   entry_date: { ...dateString, default: () => new Date().toISOString().slice(0, 10) },
-  // private: only the author sees it. trip: every member of the trip can read it.
-  visibility: { type: String, enum: ['private', 'trip'], default: 'private' },
+  // private: only the author. trip: every member of the trip. public: also visitors of the trip's share links.
+  visibility: { type: String, enum: ['private', 'trip', 'public'], default: 'private' },
 }, schemaOptions);
 
 diaryEntrySchema.index({ user_id: 1, trip_id: 1, entry_date: -1 });

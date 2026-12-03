@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as member from '../controllers/member.controller.js';
+import * as shareLink from '../controllers/share-link.controller.js';
 import * as controller from '../controllers/trip.controller.js';
 
 const router = Router();
@@ -17,5 +18,11 @@ router.delete('/:id/members/:userId', member.removeMember);
 router.get('/:id/invites', member.listInvites);
 router.post('/:id/invites', member.createTripInvite);
 router.delete('/:id/invites/:inviteId', member.revokeInvite);
+
+// Public read-only links for people without an account (owner only).
+router.get('/:id/share-links', shareLink.list);
+router.post('/:id/share-links', shareLink.create);
+router.patch('/:id/share-links/:linkId', shareLink.update);
+router.delete('/:id/share-links/:linkId', shareLink.remove);
 
 export default router;

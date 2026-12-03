@@ -1,4 +1,4 @@
-import { Activity, DiaryEntry, Expense, Trip, TripInvite, TripMember } from '../models/index.js';
+import { Activity, DiaryEntry, Expense, ShareLink, Trip, TripInvite, TripMember } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
 import type { Page } from '../validators/common.validator.js';
 import type { CreateTrip, UpdateTrip } from '../validators/trip.validator.js';
@@ -38,13 +38,13 @@ export async function updateTrip(userId: string, id: string, input: UpdateTrip) 
   return withRole(trip, 'owner');
 }
 
-/** Deleting a trip also deletes everything in it (from all members), its members and its invites. */
+/** Deleting a trip also deletes everything in it (from all members), its members, invites and share links. */
 export async function deleteTrip(userId: string, id: string) {
   const { trip } = await requireTripRole(userId, id, 'owner');
   await Trip.deleteOne({ _id: trip._id });
   const linked = { trip_id: trip._id };
   await Promise.all([
     Activity.deleteMany(linked), Expense.deleteMany(linked), DiaryEntry.deleteMany(linked),
-    TripMember.deleteMany(linked), TripInvite.deleteMany(linked),
+    TripMember.deleteMany(linked), TripInvite.deleteMany(linked), ShareLink.deleteMany(linked),
   ]);
 }
