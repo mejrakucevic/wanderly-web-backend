@@ -80,7 +80,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -175,6 +175,14 @@ export const openApiDocument = {
         { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
       ], responses: { 200: ok('{ from, to, date, rate, rate_date, source }'), 400: errors[400], 401: errors[401], 503: errorResponse('Rate service unavailable') } },
     },
+    '/api/places/search': {
+      get: { tags: ['Places'], summary: 'Search places to pin on plan items and diary entries (Photon / OpenStreetMap, cached)', parameters: [
+        { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 2, maxLength: 200 }, example: 'Hotel Alfama Lisbon' },
+        { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lng: rank results near this point first' },
+        { name: 'lng', in: 'query', schema: { type: 'number' } },
+        { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 6 } },
+      ], responses: { 200: ok('[{ name, address, lat, lng, country_code, provider_id, kind }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 30 searches a minute'), 503: errorResponse('Place search unavailable') } },
+    },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },
       patch: { tags: ['Profile'], summary: 'Update my profile', requestBody: body(updateProfile, { bio: 'Testing the Wanderly API' }), responses: { 200: ok('Updated profile'), ...errors, 409: errorResponse('Username taken') } },
@@ -182,7 +190,7 @@ export const openApiDocument = {
     ...crudPaths({ path: '/api/trips', tag: 'Trips', name: 'Trip', plural: 'trips', create: createTrip, update: updateTrip,
       examples: { create: { title: 'Lisbon', destination: 'Lisbon, Portugal', start_date: '2027-06-01', end_date: '2027-06-07', budget: 800, currency: 'EUR' }, update: { title: 'Lisbon and Porto' } }, listParameters: pageParameters }),
     ...crudPaths({ path: '/api/activities', tag: 'Trip plan', name: 'Plan item', plural: 'plan items', create: createActivity, update: updateActivity,
-      examples: { create: { trip_id: TRIP_ID, category: 'stay', icon: 'hostel', title: 'Hostel Alfama', activity_date: '2027-06-01', end_date: '2027-06-04', start_time: '15:00', cost: 120 }, update: { cost: 135.5 } }, listParameters: [...pageParameters, tripIdFilter] }),
+      examples: { create: { trip_id: TRIP_ID, category: 'stay', icon: 'hostel', title: 'Hostel Alfama', activity_date: '2027-06-01', end_date: '2027-06-04', start_time: '15:00', cost: 120, place: { name: 'Hotel Convento do Salvador', address: 'Rua do Salvador 2b, Lisbon, Portugal', lat: 38.712809, lng: -9.129649, country_code: 'PT' } }, update: { cost: 135.5 } }, listParameters: [...pageParameters, tripIdFilter] }),
     ...crudPaths({ path: '/api/expenses', tag: 'Spending', name: 'Expense', plural: 'expenses', create: createExpense, update: updateExpense,
       examples: { create: { trip_id: TRIP_ID, title: 'Dinner', amount: 36, currency: 'EUR', category: 'food', expense_date: '2027-06-02' }, update: { amount: 21 } }, listParameters: [...pageParameters, tripIdFilter] }),
     ...crudPaths({ path: '/api/diary-entries', tag: 'Diary', name: 'Diary entry', plural: 'diary entries', create: createDiary, update: updateDiary,

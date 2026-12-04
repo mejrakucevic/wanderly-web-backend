@@ -1,4 +1,5 @@
 import { model, Schema } from 'mongoose';
+import { placeSchema } from './place.schema.js';
 import { dateString, ownerRef, schemaOptions } from './schema-options.js';
 
 // Trip plan items: stays, transport, activities, food and other bookings.
@@ -6,6 +7,7 @@ const activitySchema = new Schema({
   user_id: ownerRef,
   trip_id: { type: Schema.Types.ObjectId, ref: 'Trip', required: true },
   location_id: { type: Schema.Types.ObjectId, ref: 'Location', default: null },
+  place: { type: placeSchema, default: null },
   category: { type: String, enum: ['stay', 'transport', 'activity', 'food', 'other'], default: 'activity' },
   title: { type: String, required: true, maxlength: 150 },
   description: { type: String, default: null, maxlength: 10000 },

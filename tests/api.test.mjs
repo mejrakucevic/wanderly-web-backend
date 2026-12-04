@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
 import { setRateProvider } from '../dist/services/fx.service.js';
+import { fromPhoton, setGeoProvider } from '../dist/services/geo.service.js';
 import { Activity, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
@@ -55,7 +56,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 56); // 55 API routes + /health
+      assert.equal(operations.length, 57); // 56 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -454,6 +455,53 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       setRateProvider(null);
       assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
     });
+    await t.test('places: search is cached and validated, pins are stored on plan items and diary entries', async () => {
+      // Photon's GeoJSON becomes a short name, a readable address and rounded coordinates.
+      assert.deepEqual(fromPhoton({
+        geometry: { coordinates: [-9.1296491234, 38.7128092] },
+        properties: { osm_type: 'W', osm_id: 244882245, osm_value: 'hotel', name: 'Hotel Convento do Salvador', street: 'Rua do Salvador', housenumber: '2b', city: 'Lisbon', country: 'Portugal', countrycode: 'PT' },
+      }), { name: 'Hotel Convento do Salvador', address: 'Rua do Salvador 2b, Lisbon, Portugal', lat: 38.712809, lng: -9.129649, country_code: 'PT', provider_id: 'osm:W244882245', kind: 'hotel' });
+      assert.equal(fromPhoton({ geometry: { coordinates: [1, 2] }, properties: {} }), null);
+
+      let calls = 0;
+      setGeoProvider(async ({ q, lat }) => {
+        calls += 1;
+        if (q === 'broken') throw new Error('down');
+        return [{ name: q, address: null, lat: lat ?? 38.7, lng: -9.1, country_code: 'PT', provider_id: `osm:N${calls}`, kind: 'city' }];
+      });
+      const search = (query) => request(`/api/places/search?${query}`);
+      const first = await search('q=Alfama');
+      assert.equal(first.status, 200);
+      assert.equal(first.data[0].name, 'Alfama');
+      assert.equal((await search('q=%20alfama%20')).data[0].provider_id, 'osm:N1'); // same search, from the cache
+      assert.equal(calls, 1);
+      assert.equal((await search('q=Alfama&lat=41.15&lng=-8.61')).data[0].lat, 41.15); // a different bias is a different search
+      assert.equal(calls, 2);
+      assert.equal((await search('q=a')).status, 400);
+      assert.equal((await search('q=Alfama&lat=38.7')).status, 400);
+      assert.equal((await search('q=Alfama&lat=95&lng=0')).status, 400);
+      assert.equal((await search('q=broken')).status, 503);
+      assert.equal((await request('/api/places/search?q=Alfama', { as: null })).status, 401);
+      setGeoProvider(null);
+
+      // Pins: stored on the record, validated, removable.
+      const pin = { name: 'Hotel Convento do Salvador', address: 'Rua do Salvador 2b, Lisbon', lat: 38.712809, lng: -9.129649, country_code: 'PT', provider_id: 'osm:W244882245' };
+      const hotel = (await request(`/api/activities?trip_id=${aliceTrip}`)).data.find((row) => row.title === 'Hotel Alfama');
+      const pinned = await patch(`/api/activities/${hotel.id}`, { place: pin });
+      assert.equal(pinned.status, 200);
+      assert.deepEqual(pinned.data.place, pin);
+      assert.equal((await patch(`/api/activities/${hotel.id}`, { place: { ...pin, lat: 91 } })).status, 400);
+      assert.equal((await patch(`/api/activities/${hotel.id}`, { place: { name: 'No coordinates' } })).status, 400);
+      assert.equal((await patch(`/api/activities/${hotel.id}`, { place: { ...pin, extra: true } })).status, 400);
+      const museum = await post('/api/activities', { trip_id: aliceTrip, category: 'activity', title: 'Tile museum', activity_date: '2027-06-02', place: { name: 'Museu do Azulejo', lat: 38.7247, lng: -9.1136 } });
+      assert.equal(museum.status, 201);
+      assert.deepEqual([museum.data.place.address, museum.data.place.country_code], [null, null]);
+      assert.equal((await patch(`/api/activities/${museum.data.id}`, { place: null })).data.place, null);
+      assert.equal((await del(`/api/activities/${museum.data.id}`)).status, 204);
+      const entry = await post('/api/diary-entries', { trip_id: aliceTrip, title: 'Viewpoint', place: { name: 'Miradouro da Graça', lat: 38.7163, lng: -9.1317 } });
+      assert.equal(entry.data.place.name, 'Miradouro da Graça');
+      assert.equal((await del(`/api/diary-entries/${entry.data.id}`)).status, 204);
+    });
     await t.test('public share links: owner-only, read-only, nothing private leaks, revocable', async () => {
       const bobToken = jwt.sign({ email: bob.email, ver: 0 }, auth.jwtSecret, { subject: bob.id, jwtid: 'bob-share', expiresIn: '1h' });
       assert.equal((await request(`/api/trips/${aliceTrip}/share-links`, { as: bobToken, method: 'POST', body: {} })).status, 404);
@@ -481,9 +529,11 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal(first.headers.get('referrer-policy'), 'no-referrer');
       assert.equal(first.data.trip.title, 'Summer');
       assert.ok(first.data.plan.some((item) => item.title === 'Hotel Alfama'));
+      // Map pins are shown, but not where they came from.
+      assert.deepEqual(first.data.plan.find((item) => item.title === 'Hotel Alfama').place, { name: 'Hotel Convento do Salvador', address: 'Rua do Salvador 2b, Lisbon', lat: 38.712809, lng: -9.129649 });
       assert.equal(first.data.diary, null);
       const text = JSON.stringify(first.data);
-      for (const hidden of ['"id"', 'user_id', 'trip_id', 'location_id', 'cost', 'budget', 'amount', 'Taxi', '@example.com', 'Private thoughts']) {
+      for (const hidden of ['"id"', 'provider_id', 'osm:', 'user_id', 'trip_id', 'location_id', 'cost', 'budget', 'amount', 'Taxi', '@example.com', 'Private thoughts']) {
         assert.ok(!text.includes(hidden), `public view must not contain ${hidden}`);
       }
 
