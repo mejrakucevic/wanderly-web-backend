@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { date, NOT_EMPTY_MESSAGE, notEmpty, title, objectId } from './common.validator.js';
+import { date, NOT_EMPTY_MESSAGE, notEmpty, objectId, place, title } from './common.validator.js';
 
 // Trip plan items: stays, transport, activities, food and other bookings.
 const activityFields = {
@@ -11,6 +11,7 @@ const activityFields = {
   start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, e.g. 09:30.').nullable().optional(),
   cost: z.number().finite().nonnegative().max(10_000_000).nullable().optional(),
   location_id: objectId.nullable().optional(),
+  place: place.nullable().optional(),
   sort_order: z.number().int().min(0).max(10000).optional(),
   icon: z.string().regex(/^[a-z-]{1,40}$/).nullable().optional(),
 };

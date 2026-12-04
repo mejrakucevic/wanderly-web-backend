@@ -7,6 +7,11 @@ import { requireTripRole } from './access.service.js';
 const NOT_FOUND = 'Share link not found.';
 const INVALID_LINK = 'This link is invalid or has expired.';
 
+/** Only what a map pin needs; the provider id stays private. */
+function publicPlace(place: { name: string; address?: string | null; lat: number; lng: number } | null | undefined) {
+  return place ? { name: place.name, address: place.address ?? null, lat: place.lat, lng: place.lng } : null;
+}
+
 /** Creates a public link (owner only). The secret token is returned only here, once. */
 export async function createShareLink(userId: string, tripId: string, input: CreateShareLink) {
   const { trip } = await requireTripRole(userId, tripId, 'owner');
@@ -76,10 +81,11 @@ export async function getPublicTrip(token: string) {
         activity_date: item.activity_date,
         end_date: item.end_date,
         start_time: item.start_time,
+        place: publicPlace(item.place),
       }))
       : null,
     diary: link.show_diary
-      ? diary.map((entry) => ({ title: entry.title, content: entry.content, entry_date: entry.entry_date }))
+      ? diary.map((entry) => ({ title: entry.title, content: entry.content, entry_date: entry.entry_date, place: publicPlace(entry.place) }))
       : null,
   };
 }

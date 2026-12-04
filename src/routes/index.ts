@@ -10,6 +10,7 @@ import diaryRoutes from './diary.routes.js';
 import expenseRoutes from './expense.routes.js';
 import inviteRoutes from './invite.routes.js';
 import locationRoutes from './location.routes.js';
+import placeRoutes from './place.routes.js';
 import profileRoutes from './profile.routes.js';
 import { publicRoutes } from './public.routes.js';
 import tripRoutes from './trip.routes.js';
@@ -32,6 +33,7 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/expenses', expenseRoutes);
   router.use('/countries', countryRoutes);
   router.use('/locations', locationRoutes);
+  router.use('/places', placeRoutes);
   router.use('/invites', inviteRoutes);
   router.get('/currencies/rate', balance.rate);
   router.use('/profile', profileRoutes);

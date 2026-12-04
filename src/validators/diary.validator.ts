@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { date, NOT_EMPTY_MESSAGE, notEmpty, title, objectId } from './common.validator.js';
+import { date, NOT_EMPTY_MESSAGE, notEmpty, objectId, place, title } from './common.validator.js';
 
 export const createDiary = z.strictObject({
   trip_id: objectId,
   location_id: objectId.nullable().optional(),
+  place: place.nullable().optional(),
   title,
   content: z.string().max(50000).optional(),
   entry_date: date.optional(),

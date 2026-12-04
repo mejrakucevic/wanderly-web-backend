@@ -116,8 +116,9 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | PATCH | `/api/trips/:id/share-links/:linkId` | Change `label`, `show_plan`, `show_diary` (owner only) |
 | DELETE | `/api/trips/:id/share-links/:linkId` | Revoke a share link (owner only) |
 | GET | `/api/public/trips/:token` | **No sign-in.** Public view of a shared trip: `{ trip, plan, diary }` |
+| GET | `/api/places/search?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search places to pin on plan items and diary entries (30 searches a minute per user) |
 
-Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
+Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, place, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
 
 ## Sharing trips
 
@@ -166,6 +167,17 @@ The owner can create read-only links for people without an account, e.g. family.
 - **Protection:** the public route is limited to 60 requests per minute per IP. Responses send `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
 - **Views:** the owner sees how often each link was opened (`view_count`, `last_viewed_at`).
 
+### Places and the map
+
+Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, country_code?, provider_id? }`. Send `place: null` to remove it.
+
+- **Stored on the record:** the place is saved on the plan item or diary entry itself, so everyone in the trip sees the same pin. Saved `locations` are different: they belong to one user.
+- **Search:** `GET /api/places/search` looks places up with [Photon](https://photon.komoot.io). Photon is free, needs no API key and uses OpenStreetMap data.
+  - Each result has `name`, `address`, `lat`, `lng`, `country_code`, `provider_id` and `kind` (e.g. hotel, museum).
+  - With `lat` and `lng`, results near that point come first. The site sends the middle of the trip's other pins.
+- **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches. If Photon is down, the search returns 503, and items can still be saved without a place.
+- **Share links** show each pin's name, address and coordinates, but not `provider_id`.
+
 ## MongoDB collections
 
 | Collection | Model | Notes |
@@ -182,6 +194,7 @@ The owner can create read-only links for people without an account, e.g. family.
 | `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
 | `trip_share_links` | `ShareLink` | Public read-only links: SHA-256 `token_hash`, `show_plan`/`show_diary`, view counter; optional TTL on `expires_at` |
 | `exchange_rates` | `ExchangeRate` | Cached rates per pair and day (unique `base`+`quote`+`date`); today's rates expire after 6 h |
+| `geocode_cache` | `GeocodeCache` | Place search results per normalised query; TTL removes them after 7 days |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
 Dates such as `start_date` are stored as `YYYY-MM-DD` strings, so they compare and sort correctly and are returned exactly as sent. Indexes are created at startup.
