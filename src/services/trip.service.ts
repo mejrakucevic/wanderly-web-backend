@@ -1,4 +1,4 @@
-import { Activity, DiaryEntry, Expense, ShareLink, Trip, TripInvite, TripMember } from '../models/index.js';
+import { Activity, Checklist, DiaryEntry, Expense, ShareLink, Trip, TripInvite, TripMember } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
 import type { Page } from '../validators/common.validator.js';
 import type { CreateTrip, UpdateTrip } from '../validators/trip.validator.js';
@@ -51,6 +51,6 @@ export async function deleteTrip(userId: string, id: string) {
   const linked = { trip_id: trip._id };
   await Promise.all([
     Activity.deleteMany(linked), Expense.deleteMany(linked), DiaryEntry.deleteMany(linked),
-    TripMember.deleteMany(linked), TripInvite.deleteMany(linked), ShareLink.deleteMany(linked),
+    TripMember.deleteMany(linked), TripInvite.deleteMany(linked), ShareLink.deleteMany(linked), Checklist.deleteMany(linked),
   ]);
 }

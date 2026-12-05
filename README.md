@@ -33,7 +33,7 @@ Copy-Item .env.example .env
 npm.cmd run dev
 ```
 
-`.env` is ignored by Git. Port defaults to 3000. Add the website's dev origin (for example `http://localhost:5173`) to `CORS_ORIGINS`. Use HTTPS when deploying.
+`.env` is ignored by Git. Port defaults to 3001 (the mobile app's backend uses 3000, so both can run at the same time). Add the website's dev origin (for example `http://localhost:5173`) to `CORS_ORIGINS`. Use HTTPS when deploying.
 
 For a production build:
 
@@ -42,7 +42,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-`GET http://localhost:3000/health` returns `{ status, service, database }`, where `database` is `connected` or `disconnected`.
+`GET http://localhost:3001/health` returns `{ status, service, database }`, where `database` is `connected` or `disconnected`.
 
 ## Authentication
 
@@ -117,6 +117,13 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | DELETE | `/api/trips/:id/share-links/:linkId` | Revoke a share link (owner only) |
 | GET | `/api/public/trips/:token` | **No sign-in.** Public view of a shared trip: `{ trip, plan, diary }` |
 | GET | `/api/places/search?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search places to pin on plan items and diary entries (30 searches a minute per user) |
+| GET | `/api/checklist-templates` | Ready-made lists to start from |
+| GET | `/api/trips/:id/checklists` | The trip's shared lists and my personal ones; each has `can_edit` |
+| POST | `/api/trips/:id/checklists` | Create a list: `{ title?, kind? (packing, todo), personal? (default false), templates? }` |
+| GET / PATCH / DELETE | `/api/checklists/:id` | Get, rename (`{ title }`) or delete a list |
+| POST | `/api/checklists/:id/items` | Add items `{ items: [{ text, quantity?, category?, assigned_to? }] }` (up to 50) or `{ template }` |
+| PATCH / DELETE | `/api/checklists/:id/items/:itemId` | Change or tick off an item (`text`, `quantity`, `category`, `assigned_to`, `checked`), or delete it |
+| POST | `/api/checklists/:id/reset` | Untick every item |
 
 Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, place, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
 
@@ -178,6 +185,22 @@ Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, co
 - **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches. If Photon is down, the search returns 503, and items can still be saved without a place.
 - **Share links** show each pin's name, address and coordinates, but not `provider_id`.
 
+### Packing and to-do lists
+
+A trip can have packing lists and to-do lists (`kind`: `packing` or `todo`). Each item has `text`, `quantity` (1–99), an optional `category` (e.g. Clothes), `checked` (with who ticked it and when) and an optional `assigned_to`, a person in the trip.
+
+| List | Who sees it | Who changes it |
+| --- | --- | --- |
+| Shared (`personal: false`) | everyone in the trip | the owner and editors; a viewer may tick off items assigned to them |
+| Personal (`personal: true`) | only the person who made it | only that person; viewers can have one too |
+
+- **Templates:** `GET /api/checklist-templates` lists Essentials, Beach, City break, Winter and ski, Hiking and camping, Business trip and "Before you go" (a to-do list). Templates can be combined when creating a list, or added later. Items with the same text are added only once.
+- **Limits:** at most 300 items per list (checked in the same database update that adds them) and 50 lists per trip.
+- **Clean-up:**
+  - When someone leaves a trip or is removed, their personal lists in it are deleted and their assigned items become unassigned.
+  - Deleting a trip deletes its lists.
+  - Deleting an account deletes the person's personal lists and unassigns their items everywhere.
+
 ## MongoDB collections
 
 | Collection | Model | Notes |
@@ -194,6 +217,7 @@ Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, co
 | `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
 | `trip_share_links` | `ShareLink` | Public read-only links: SHA-256 `token_hash`, `show_plan`/`show_diary`, view counter; optional TTL on `expires_at` |
 | `exchange_rates` | `ExchangeRate` | Cached rates per pair and day (unique `base`+`quote`+`date`); today's rates expire after 6 h |
+| `checklists` | `Checklist` | Packing and to-do lists of a trip, with their items inside (`items[]`); `personal` lists are only for their creator |
 | `geocode_cache` | `GeocodeCache` | Place search results per normalised query; TTL removes them after 7 days |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
@@ -211,7 +235,7 @@ The tests start the compiled app over real HTTP against a **real MongoDB server*
 
 ## Swagger
 
-Start the API and open `http://localhost:3000/api-docs`. Run **Auth → Register** or **Login**, copy `session.access_token`, click **Authorize**, paste the token, then use **Try it out** on any route. Request bodies are generated from the Zod validators.
+Start the API and open `http://localhost:3001/api-docs`. Run **Auth → Register** or **Login**, copy `session.access_token`, click **Authorize**, paste the token, then use **Try it out** on any route. Request bodies are generated from the Zod validators.
 
 ## Postman
 

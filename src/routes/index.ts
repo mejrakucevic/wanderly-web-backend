@@ -4,6 +4,8 @@ import * as balance from '../controllers/balance.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
 import type { AuthConfig } from '../types/api.js';
 import activityRoutes from './activity.routes.js';
+import checklistRoutes from './checklist.routes.js';
+import * as checklist from '../controllers/checklist.controller.js';
 import { authRoutes } from './auth.routes.js';
 import countryRoutes from './country.routes.js';
 import diaryRoutes from './diary.routes.js';
@@ -35,6 +37,8 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/locations', locationRoutes);
   router.use('/places', placeRoutes);
   router.use('/invites', inviteRoutes);
+  router.use('/checklists', checklistRoutes);
+  router.get('/checklist-templates', checklist.templates);
   router.get('/currencies/rate', balance.rate);
   router.use('/profile', profileRoutes);
   return router;

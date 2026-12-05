@@ -1,9 +1,10 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
+import { Activity, Checklist, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
 import type { AuthConfig, AuthContext } from '../types/api.js';
 import { ApiError } from '../utils/api-error.js';
+import { forgetUser } from './checklist.service.js';
 import type { Credentials } from '../validators/auth.validator.js';
 
 const BCRYPT_ROUNDS = 12;
@@ -97,9 +98,9 @@ export async function deleteAccount(userId: string, password: string) {
   const owned = { user_id: userId };
   await Promise.all([
     Activity.deleteMany(ownedTrips), Expense.deleteMany(ownedTrips), DiaryEntry.deleteMany(ownedTrips),
-    TripMember.deleteMany(ownedTrips), TripInvite.deleteMany(ownedTrips), ShareLink.deleteMany(ownedTrips),
+    TripMember.deleteMany(ownedTrips), TripInvite.deleteMany(ownedTrips), ShareLink.deleteMany(ownedTrips), Checklist.deleteMany(ownedTrips),
     Trip.deleteMany(owned), DiaryEntry.deleteMany(owned), TripMember.deleteMany(owned),
-    Country.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }),
+    Country.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }), forgetUser(userId),
   ]);
   await User.deleteOne({ _id: userId });
 }

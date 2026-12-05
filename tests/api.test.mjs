@@ -7,7 +7,7 @@ import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
 import { setRateProvider } from '../dist/services/fx.service.js';
 import { fromPhoton, setGeoProvider } from '../dist/services/geo.service.js';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
+import { Activity, Checklist, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
 const MONGODB_URI = process.env.MONGODB_TEST_URI ?? `mongodb://127.0.0.1:27017/wanderly_test_${process.pid}`;
@@ -56,7 +56,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 57); // 56 API routes + /health
+      assert.equal(operations.length, 67); // 66 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -455,6 +455,97 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       setRateProvider(null);
       assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
     });
+    await t.test('checklists: templates, shared and personal lists, roles, assignments, limits and clean-up', async () => {
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `c-${user.id}`, expiresIn: '1h' });
+      const [carol, dave, erin] = await Promise.all(['carol', 'dave', 'erin'].map((name) => User.findOne({ email: `${name}@example.com` })));
+      const asCarol = tokenFor(carol), asDave = tokenFor(dave), asErin = tokenFor(erin);
+      const call = (as, path, method = 'GET', body) => request(path, { as, method, body });
+      const { CHECKLIST_TEMPLATES } = await import('../dist/data/checklist-templates.js');
+
+      const templates = await request('/api/checklist-templates');
+      assert.deepEqual(templates.data.map((tpl) => tpl.id), ['essentials', 'beach', 'city', 'winter', 'hiking', 'business', 'before-you-go']);
+      assert.ok(templates.data.every((tpl) => tpl.items.length > 0));
+
+      // A trip with Carol as editor and Dave as viewer; Erin is not in it.
+      const trip = (await post('/api/trips', { title: 'Packing test', destination: 'Split', start_date: '2027-07-01', end_date: '2027-07-08' })).data;
+      const aliceId = (await request('/api/me')).data.id;
+      await TripMember.create([{ trip_id: trip.id, user_id: carol.id, role: 'editor', added_by: aliceId }, { trip_id: trip.id, user_id: dave.id, role: 'viewer', added_by: aliceId }]);
+
+      // Shared lists need the owner or an editor; templates are combined without duplicates.
+      assert.equal((await call(asDave, `/api/trips/${trip.id}/checklists`, 'POST', { templates: ['beach'] })).status, 403);
+      assert.equal((await call(asErin, `/api/trips/${trip.id}/checklists`, 'POST', { personal: true })).status, 404);
+      assert.equal((await post(`/api/trips/${trip.id}/checklists`, { templates: ['nope'] })).status, 400);
+      const shared = await post(`/api/trips/${trip.id}/checklists`, { templates: ['essentials', 'beach', 'beach'] });
+      assert.equal(shared.status, 201);
+      const expected = new Set([...CHECKLIST_TEMPLATES[0].items, ...CHECKLIST_TEMPLATES[1].items].map((item) => item.text.toLowerCase())).size;
+      assert.deepEqual([shared.data.title, shared.data.kind, shared.data.personal, shared.data.items.length, shared.data.can_edit], ['Essentials', 'packing', false, expected, true]);
+      assert.match(shared.data.items[0].id, /^[a-f0-9]{24}$/);
+      assert.equal(shared.data.items[0]._id, undefined);
+      const listUrl = `/api/checklists/${shared.data.id}`;
+      const todo = await call(asCarol, `/api/trips/${trip.id}/checklists`, 'POST', { templates: ['before-you-go'], title: 'Before Split' });
+      assert.deepEqual([todo.data.kind, todo.data.title, todo.data.can_edit], ['todo', 'Before Split', true]);
+
+      // Anyone in the trip can keep a personal list; nobody else sees it.
+      const mine = await call(asDave, `/api/trips/${trip.id}/checklists`, 'POST', { personal: true, title: 'My bag' });
+      assert.deepEqual([mine.status, mine.data.can_edit, mine.data.items.length], [201, true, 0]);
+      assert.equal((await call(asDave, `/api/checklists/${mine.data.id}/items`, 'POST', { items: [{ text: 'Book', quantity: 2 }, { text: 'Camera', category: 'Electronics' }] })).data.items.length, 2);
+      assert.equal((await call(asDave, `/api/checklists/${mine.data.id}/items`, 'POST', { items: [{ text: 'x', assigned_to: aliceId }] })).status, 400);
+      assert.equal((await request(`/api/checklists/${mine.data.id}`)).status, 404); // not even the trip owner
+      assert.deepEqual((await request(`/api/trips/${trip.id}/checklists`)).data.map((list) => list.title), ['Essentials', 'Before Split']);
+      assert.deepEqual((await call(asDave, `/api/trips/${trip.id}/checklists`)).data.map((list) => [list.title, list.can_edit]), [['Essentials', false], ['Before Split', false], ['My bag', true]]);
+      assert.equal((await call(asErin, `/api/trips/${trip.id}/checklists`)).status, 404);
+      assert.equal((await call(asErin, listUrl)).status, 404);
+
+      // Editors add and assign items; only people in the trip can be assigned.
+      const added = await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: 'Dry bag', category: 'Gear', assigned_to: dave.id }, { text: 'Speaker' }] });
+      assert.equal(added.status, 201);
+      const dryBag = added.data.items.find((item) => item.text === 'Dry bag');
+      const speaker = added.data.items.find((item) => item.text === 'Speaker');
+      assert.deepEqual([dryBag.assigned_to, dryBag.quantity, dryBag.checked], [dave.id, 1, false]);
+      assert.equal((await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: 'x', assigned_to: erin.id }] })).status, 400);
+      assert.equal((await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: '' }] })).status, 400);
+      assert.equal((await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: 'x', quantity: 0 }] })).status, 400);
+      assert.equal((await call(asDave, `${listUrl}/items`, 'POST', { items: [{ text: 'x' }] })).status, 403);
+      const sizeBefore = added.data.items.length;
+      assert.equal((await post(`${listUrl}/items`, { template: 'beach' })).data.items.length, sizeBefore); // all already there
+
+      // A viewer may tick off what is assigned to them, and nothing else.
+      const ticked = await call(asDave, `${listUrl}/items/${dryBag.id}`, 'PATCH', { checked: true });
+      const tickedItem = ticked.data.items.find((item) => item.id === dryBag.id);
+      assert.deepEqual([ticked.status, tickedItem.checked, tickedItem.checked_by], [200, true, dave.id]);
+      assert.ok(tickedItem.checked_at);
+      assert.equal((await call(asDave, `${listUrl}/items/${dryBag.id}`, 'PATCH', { text: 'Wet bag' })).status, 403);
+      assert.equal((await call(asDave, `${listUrl}/items/${speaker.id}`, 'PATCH', { checked: true })).status, 403);
+      assert.equal((await call(asDave, listUrl, 'DELETE')).status, 403);
+      const edited = await call(asCarol, `${listUrl}/items/${speaker.id}`, 'PATCH', { text: 'Bluetooth speaker', quantity: 2, checked: true });
+      assert.deepEqual(['text', 'quantity', 'checked'].map((key) => edited.data.items.find((item) => item.id === speaker.id)[key]), ['Bluetooth speaker', 2, true]);
+      assert.equal((await call(asCarol, `${listUrl}/items/${missingId}`, 'PATCH', { checked: true })).status, 404);
+      assert.equal((await call(asCarol, `${listUrl}/items/${speaker.id}`, 'PATCH', {})).status, 400);
+
+      // Untick everything (packing for the way home), rename, delete an item.
+      const reset = await call(asCarol, `${listUrl}/reset`, 'POST');
+      assert.ok(reset.data.items.every((item) => !item.checked && item.checked_by === null));
+      assert.equal((await call(asCarol, listUrl, 'PATCH', { title: 'Family packing' })).data.title, 'Family packing');
+      assert.equal((await call(asCarol, `${listUrl}/items/${speaker.id}`, 'DELETE')).data.items.length, sizeBefore - 1);
+      assert.equal((await call(asCarol, `${listUrl}/items/${speaker.id}`, 'DELETE')).status, 404);
+
+      // At most 300 items per list.
+      const big = (await post(`/api/trips/${trip.id}/checklists`, { title: 'Big' })).data;
+      const fifty = Array.from({ length: 50 }, (_, i) => ({ text: `Thing ${i}` }));
+      for (let round = 0; round < 6; round += 1) assert.equal((await post(`/api/checklists/${big.id}/items`, { items: fifty })).status, 201);
+      assert.equal((await post(`/api/checklists/${big.id}/items`, { items: [{ text: 'One too many' }] })).status, 400);
+      assert.equal((await del(`/api/checklists/${big.id}`)).status, 204);
+
+      // Leaving the trip removes your personal lists there and unassigns your items.
+      assert.equal((await call(asDave, `/api/trips/${trip.id}/members/${dave.id}`, 'DELETE')).status, 204);
+      assert.equal(await Checklist.countDocuments({ _id: mine.data.id }), 0);
+      assert.equal((await request(listUrl)).data.items.find((item) => item.id === dryBag.id).assigned_to, null);
+      assert.equal((await call(asDave, listUrl)).status, 404);
+
+      // Deleting the trip deletes its lists.
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
+      assert.equal(await Checklist.countDocuments({ trip_id: trip.id }), 0);
+    });
     await t.test('places: search is cached and validated, pins are stored on plan items and diary entries', async () => {
       // Photon's GeoJSON becomes a short name, a readable address and rounded coordinates.
       assert.deepEqual(fromPhoton({
@@ -589,7 +680,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.ok(await Activity.exists({ trip_id: aliceTrip, user_id: carol._id })); // another member's item
       assert.ok(await TripInvite.countDocuments({ trip_id: aliceTrip }) >= 1);
       assert.equal((await del(`/api/trips/${aliceTrip}`)).status, 204);
-      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite, ShareLink]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
+      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite, ShareLink, Checklist]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
       assert.equal(await Activity.countDocuments({ trip_id: bobTrip._id }), 1);
     });
     await t.test('deleting the account needs the password and removes all of my data only', async () => {

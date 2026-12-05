@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
+import { addItems, createChecklist, updateChecklist, updateItem } from '../validators/checklist.validator.js';
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
 import { createLocation, updateLocation } from '../validators/location.validator.js';
 import { createInvite, updateMember } from '../validators/member.validator.js';
@@ -80,7 +81,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -174,6 +175,33 @@ export const openApiDocument = {
         { name: 'to', in: 'query', required: true, schema: { type: 'string', pattern: '^[A-Z]{3}$' }, example: 'BAM' },
         { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
       ], responses: { 200: ok('{ from, to, date, rate, rate_date, source }'), 400: errors[400], 401: errors[401], 503: errorResponse('Rate service unavailable') } },
+    },
+    '/api/checklist-templates': {
+      get: { tags: ['Checklists'], summary: 'Ready-made lists: essentials, beach, city, winter, hiking, business, before you go', responses: { 200: ok('[{ id, title, kind, description, items[] }]'), 401: errors[401] } },
+    },
+    '/api/trips/{id}/checklists': {
+      parameters: [idParameter],
+      get: { tags: ['Checklists'], summary: 'The trip\'s shared lists and my personal ones, each with can_edit', responses: { 200: ok('Array of lists with items'), ...errors, 404: errorResponse('Trip not found') } },
+      post: { tags: ['Checklists'], summary: 'Create a list, optionally from templates (shared: owner or editor; personal: anyone in the trip)', requestBody: body(createChecklist, { templates: ['essentials', 'beach'], personal: false }), responses: { 201: ok('The list with its items'), ...errors, 403: errorResponse('Viewers can only make personal lists'), 404: errorResponse('Trip not found') } },
+    },
+    '/api/checklists/{id}': {
+      parameters: [idParameter],
+      get: { tags: ['Checklists'], summary: 'Get a list', responses: { 200: ok('List'), ...errors, 404: errorResponse('List not found') } },
+      patch: { tags: ['Checklists'], summary: 'Rename a list', requestBody: body(updateChecklist, { title: 'Family packing' }), responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+      delete: { tags: ['Checklists'], summary: 'Delete a list', responses: { 204: { description: 'Deleted' }, ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+    },
+    '/api/checklists/{id}/items': {
+      parameters: [idParameter],
+      post: { tags: ['Checklists'], summary: 'Add items ({ items: [...] }, up to 50) or a template\'s missing items ({ template })', requestBody: body(addItems, { items: [{ text: 'Sunscreen', category: 'Toiletries' }] }), responses: { 201: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+    },
+    '/api/checklists/{id}/items/{itemId}': {
+      parameters: [idParameter, { name: 'itemId', in: 'path', required: true, schema: { type: 'string', pattern: '^[a-f0-9]{24}$' } }],
+      patch: { tags: ['Checklists'], summary: 'Change or tick off an item (viewers may tick items assigned to them)', requestBody: body(updateItem, { checked: true }), responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('Item not found') } },
+      delete: { tags: ['Checklists'], summary: 'Delete an item', responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('Item not found') } },
+    },
+    '/api/checklists/{id}/reset': {
+      parameters: [idParameter],
+      post: { tags: ['Checklists'], summary: 'Untick every item, e.g. to pack for the way home', responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
     },
     '/api/places/search': {
       get: { tags: ['Places'], summary: 'Search places to pin on plan items and diary entries (Photon / OpenStreetMap, cached)', parameters: [

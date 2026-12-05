@@ -6,7 +6,7 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters.'),
   // How long an access token is valid: seconds, or a number with s, m, h or d (e.g. 15m, 7d).
   JWT_EXPIRES_IN: z.string().regex(/^\d+[smhd]?$/).default('7d'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default('0.0.0.0'),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
 });
