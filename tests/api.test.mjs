@@ -56,13 +56,13 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 67); // 66 API routes + /health
+      assert.equal(operations.length, 69); // 68 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
       for (const [path, item] of Object.entries(openApiDocument.paths)) {
         for (const [method, operation] of Object.entries(item)) {
-          const example = operation.requestBody?.content['application/json'].example;
+          const example = operation.requestBody?.content['application/json']?.example;
           // Resource PATCH examples change one field; the password change needs both passwords.
           if (example && method === 'patch' && path !== '/api/auth/password') assert.equal(Object.keys(example).length, 1, operation.summary);
         }
@@ -237,6 +237,64 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       await Profile.updateOne({ _id: bob._id }, { username: 'bob_travels' });
       assert.equal((await patch('/api/profile', { username: 'bob_travels' })).status, 409);
       assert.equal((await Profile.findById(bob._id)).full_name, 'Bob');
+    });
+    await t.test('profile photo: private storage, own folder only, replaced files deleted', async () => {
+      // Tiny files that start like real images; the server checks the first bytes, not the name.
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]);
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 2)]);
+      const upload = async (body, type = 'image/png', as = token) => {
+        const response = await fetch(`${base}/api/storage/avatars`, { method: 'POST', headers: { 'Content-Type': type, ...(as ? { Authorization: `Bearer ${as}` } : {}) }, body });
+        return { status: response.status, data: await response.json() };
+      };
+      const aliceId = (await request('/api/me')).data.id;
+      const bobToken = jwt.sign({ email: bob.email, ver: 0 }, auth.jwtSecret, { subject: bob.id, jwtid: 'bob-avatar', expiresIn: '1h' });
+
+      assert.equal((await upload(png, 'image/png', null)).status, 401);
+      assert.equal((await upload(Buffer.from('<svg onload=alert(1)>'), 'image/png')).status, 415); // not really an image
+      assert.equal((await upload(Buffer.alloc(0), 'image/png')).status, 400);
+      assert.equal((await upload(Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]))).status, 413);
+      assert.equal((await fetch(`${base}/api/storage/nope`, { method: 'POST', headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${token}` }, body: png })).status, 400);
+
+      const first = await upload(png);
+      assert.equal(first.status, 201);
+      assert.match(first.data.path, new RegExp(`^${aliceId}/[a-f0-9]{24}\\.png$`));
+      const bobs = await upload(jpeg, 'image/jpeg', bobToken);
+      assert.match(bobs.data.path, /\.jpg$/);
+
+      // Only a file in your own folder that exists.
+      assert.equal((await patch('/api/profile', { avatar_path: bobs.data.path })).status, 400);
+      assert.equal((await patch('/api/profile', { avatar_path: `${aliceId}/missing.png` })).status, 400);
+      assert.equal((await patch('/api/profile', { avatar_path: `${aliceId}/../${bobs.data.path}` })).status, 400);
+      const set = await patch('/api/profile', { avatar_path: first.data.path });
+      assert.equal(set.status, 200);
+      assert.match(set.data.avatar_url, /^\/api\/storage\/avatars\/.+\?expires=\d+&signature=[\w-]+$/);
+      assert.equal((await request('/api/profile')).data.avatar_url, set.data.avatar_url); // same link within the hour
+
+      // The signed link is the only way to read it.
+      const image = await fetch(`${base}${set.data.avatar_url}`);
+      assert.equal(image.status, 200);
+      assert.equal(image.headers.get('content-type'), 'image/png');
+      assert.match(image.headers.get('cache-control'), /^private, max-age=\d+$/);
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+      const [path, query] = set.data.avatar_url.split('?');
+      assert.equal((await fetch(`${base}${path}`)).status, 403);
+      const tampered = query.replace(/signature=(.)/, (_, first) => `signature=${first === 'A' ? 'B' : 'A'}`); // always a different first character
+      assert.equal((await fetch(`${base}${path}?${tampered}`)).status, 403);
+      assert.equal((await fetch(`${base}${path}?expires=1700000000&signature=${query.split('signature=')[1]}`)).status, 403);
+      assert.equal((await fetch(`${base}/api/storage/avatars/${bobs.data.path}?${query}`)).status, 403); // a signature fits one file
+
+      // Replacing deletes the old file; removing deletes the current one.
+      const second = await upload(jpeg, 'image/jpeg');
+      assert.equal((await patch('/api/profile', { avatar_path: second.data.path })).status, 200);
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      assert.equal(await fileExists('avatars', first.data.path), false);
+      assert.equal(await fileExists('avatars', second.data.path), true);
+      assert.equal((await patch('/api/profile', { avatar_path: null })).data.avatar_url, null);
+      assert.equal(await fileExists('avatars', second.data.path), false);
+      assert.equal(await fileExists('avatars', bobs.data.path), true);
+      const third = await upload(png);
+      await patch('/api/profile', { avatar_path: third.data.path }); // removed with the account below
+      globalThis.aliceAvatarPath = third.data.path;
     });
     await t.test('locations: owner-only CRUD, coordinates validated, delete unlinks diary entries', async () => {
       const place = { name: 'Belém Tower', city: 'Lisbon', country_code: 'PT', latitude: 38.69, longitude: -9.21 };
@@ -691,6 +749,8 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await request('/api/me')).status, 401);
       for (const model of [Trip, Activity, Expense, DiaryEntry, Country, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
       assert.equal(await Profile.countDocuments({ _id: aliceId }), 0);
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      assert.equal(await fileExists('avatars', globalThis.aliceAvatarPath), false); // photos go with the account
       assert.equal(await User.countDocuments({ email: 'alice@example.com' }), 0);
       assert.ok(await User.exists({ _id: bob._id }));
       assert.equal(await Trip.countDocuments({ user_id: bob._id }), 1);

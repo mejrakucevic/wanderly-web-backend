@@ -81,7 +81,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -210,6 +210,22 @@ export const openApiDocument = {
         { name: 'lng', in: 'query', schema: { type: 'number' } },
         { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 6 } },
       ], responses: { 200: ok('[{ name, address, lat, lng, country_code, provider_id, kind }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 30 searches a minute'), 503: errorResponse('Place search unavailable') } },
+    },
+    '/api/storage/{bucket}': {
+      parameters: [{ name: 'bucket', in: 'path', required: true, schema: { type: 'string', enum: ['avatars'] } }],
+      post: { tags: ['Storage'], summary: 'Upload a photo to your own folder (body: the image; JPEG, PNG or WebP, at most 5 MB)',
+        requestBody: { required: true, content: { 'image/jpeg': { schema: { type: 'string', format: 'binary' } }, 'image/png': { schema: { type: 'string', format: 'binary' } }, 'image/webp': { schema: { type: 'string', format: 'binary' } } } },
+        responses: { 201: ok('{ path: "<your user id>/<file>" } for PATCH /api/profile avatar_path'), 400: errors[400], 401: errors[401], 413: errorResponse('Too large'), 415: errorResponse('Not a JPEG, PNG or WebP image') } },
+    },
+    '/api/storage/{bucket}/{owner}/{file}': {
+      parameters: [
+        { name: 'bucket', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'owner', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'file', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'expires', in: 'query', required: true, schema: { type: 'integer' } },
+        { name: 'signature', in: 'query', required: true, schema: { type: 'string' } },
+      ],
+      get: { tags: ['Storage'], summary: 'Read a file through a signed link from the API (e.g. avatar_url); no token needed', security: [], responses: { 200: { description: 'The file' }, 403: errorResponse('Invalid or expired link'), 404: errorResponse('File not found') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },

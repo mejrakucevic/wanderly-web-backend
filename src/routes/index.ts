@@ -15,6 +15,7 @@ import locationRoutes from './location.routes.js';
 import placeRoutes from './place.routes.js';
 import profileRoutes from './profile.routes.js';
 import { publicRoutes } from './public.routes.js';
+import { storageRoutes } from './storage.routes.js';
 import tripRoutes from './trip.routes.js';
 
 /** Connects all /api routes. Everything after requireAuth needs a valid token. */
@@ -24,6 +25,7 @@ export function apiRoutes(config: AuthConfig) {
 
   router.use('/auth', authRoutes(config, authenticate));
   router.use('/public', publicRoutes()); // share links: no sign-in
+  router.use('/storage', storageRoutes(authenticate)); // files: signed links to read, sign-in to upload
 
   router.use(authenticate);
   const account = createAuthController(config);

@@ -118,6 +118,8 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | GET | `/api/public/trips/:token` | **No sign-in.** Public view of a shared trip: `{ trip, plan, diary }` |
 | GET | `/api/places/search?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search places to pin on plan items and diary entries (30 searches a minute per user) |
 | GET | `/api/checklist-templates` | Ready-made lists to start from |
+| POST | `/api/storage/avatars` | Upload a profile photo: the body is the image (JPEG, PNG or WebP, at most 5 MB); returns `{ path }` |
+| GET | `/api/storage/:bucket/:owner/:file?expires=&signature=` | **No token.** Read a file through a signed link from the API, e.g. `avatar_url` |
 | GET | `/api/trips/:id/checklists` | The trip's shared lists and my personal ones; each has `can_edit` |
 | POST | `/api/trips/:id/checklists` | Create a list: `{ title?, kind? (packing, todo), personal? (default false), templates? }` |
 | GET / PATCH / DELETE | `/api/checklists/:id` | Get, rename (`{ title }`) or delete a list |
@@ -184,6 +186,15 @@ Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, co
   - With `lat` and `lng`, results near that point come first. The site sends the middle of the trip's other pins.
 - **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches. If Photon is down, the search returns 503, and items can still be saved without a place.
 - **Share links** show each pin's name, address and coordinates, but not `provider_id`.
+
+### Profile photos and file storage
+
+Files are stored privately in **MongoDB GridFS**, one GridFS bucket per kind of file (`avatars`). Paths look like Supabase Storage paths in the mobile app: `<user id>/<file>`.
+
+- **Upload:** `POST /api/storage/avatars` with the image as the body. The real type is read from the first bytes (a renamed file is refused with 415). The file goes into the caller's own folder, and the response is `{ path }`.
+- **Set the photo:** `PATCH /api/profile { avatar_path }` accepts only an existing file in the caller's own folder. Replacing or removing (`null`) the photo deletes the old file.
+- **Read:** nothing is public. Profile responses include `avatar_url`, a signed link valid for about an hour (HMAC with a key derived from `JWT_SECRET`). The expiry is rounded to the hour, so the link stays the same and browsers can cache it.
+- **Limits:** 60 uploads an hour per user. Deleting the account deletes the user's files.
 
 ### Packing and to-do lists
 
