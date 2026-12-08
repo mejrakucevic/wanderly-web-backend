@@ -107,3 +107,71 @@ export async function searchPlaces(query: PlaceSearch): Promise<PlaceResult[]> {
   );
   return results;
 }
+
+// ---- City search (same as the app's GET /api/places/search) ------------------------------------
+
+export type CityResult = { place_id: string; name: string; country_code: string; region: string | null; latitude: number; longitude: number };
+type CityFeature = {
+  properties?: { osm_type?: string; osm_id?: number; name?: string; state?: string; county?: string; countrycode?: string };
+  geometry?: { coordinates?: [number, number] };
+};
+export type CityProvider = (params: URLSearchParams) => Promise<{ features?: CityFeature[] }>;
+
+const photonCities: CityProvider = async (params) => {
+  const response = await fetch(`${PHOTON}?${params}`, {
+    signal: AbortSignal.timeout(8000),
+    headers: { Accept: 'application/json', 'User-Agent': 'Wanderly/0.1 (student travel app)' },
+  });
+  if (!response.ok) throw new Error(`Photon answered ${response.status}`);
+  return response.json() as Promise<{ features?: CityFeature[] }>;
+};
+
+let cityProvider: CityProvider = photonCities;
+/** Tests replace the network call with fixed Photon answers. */
+export function setCityProvider(next: CityProvider | null) {
+  cityProvider = next ?? photonCities;
+}
+
+/** Photon features → at most 10 cities in `country`, each OpenStreetMap place once. */
+export function citiesFromPhoton(features: CityFeature[], country?: string): CityResult[] {
+  const seen = new Set<string>();
+  const cities: CityResult[] = [];
+  for (const { properties: p = {}, geometry } of features) {
+    const [lng, lat] = geometry?.coordinates ?? [];
+    if (!p.name || !p.osm_type || !p.osm_id || !p.countrycode || typeof lat !== 'number' || typeof lng !== 'number') continue;
+    const code = p.countrycode.toUpperCase();
+    const placeId = `${p.osm_type}${p.osm_id}`;
+    if ((country && code !== country) || !/^[NWR][0-9]{1,15}$/.test(placeId) || seen.has(placeId)) continue;
+    seen.add(placeId);
+    cities.push({ place_id: placeId, name: p.name, country_code: code, region: p.state ?? p.county ?? null, latitude: lat, longitude: lng });
+  }
+  return cities.slice(0, 10);
+}
+
+/**
+ * Cities and towns for the search text, limited to `country` and ranked near `lat`/`lon` (the app
+ * sends the country's capital). Only the text and those coordinates leave the server; results are
+ * cached for a day.
+ */
+export async function searchCities({ q, country, lat, lon }: { q: string; country?: string; lat?: number; lon?: number }) {
+  const key = `city|${q.toLowerCase().replace(/\s+/g, ' ')}|${country ?? '-'}|${lat?.toFixed(1) ?? '-'},${lon?.toFixed(1) ?? '-'}`;
+  const cached = await GeocodeCache.findById(key).lean();
+  if (cached) return cached.results as CityResult[];
+
+  const params = new URLSearchParams({ q, limit: '20', lang: 'en' });
+  params.append('osm_tag', 'place:city');
+  params.append('osm_tag', 'place:town');
+  if (lat !== undefined && lon !== undefined) {
+    params.set('lat', String(lat));
+    params.set('lon', String(lon));
+  }
+  let features: CityFeature[];
+  try {
+    features = (await cityProvider(params)).features ?? [];
+  } catch {
+    throw new ApiError(503, 'City search is temporarily unavailable. Please try again.');
+  }
+  const results = citiesFromPhoton(features, country);
+  await GeocodeCache.updateOne({ _id: key }, { $set: { results, expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000) } }, { upsert: true });
+  return results;
+}

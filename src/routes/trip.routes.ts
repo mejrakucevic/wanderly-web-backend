@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as balance from '../controllers/balance.controller.js';
+import * as checklist from '../controllers/checklist.controller.js';
 import * as member from '../controllers/member.controller.js';
 import * as shareLink from '../controllers/share-link.controller.js';
 import * as controller from '../controllers/trip.controller.js';
@@ -29,5 +30,9 @@ router.get('/:id/share-links', shareLink.list);
 router.post('/:id/share-links', shareLink.create);
 router.patch('/:id/share-links/:linkId', shareLink.update);
 router.delete('/:id/share-links/:linkId', shareLink.remove);
+
+// Packing and to-do lists of one trip.
+router.get('/:id/checklists', checklist.listForTrip);
+router.post('/:id/checklists', checklist.create);
 
 export default router;

@@ -33,7 +33,7 @@ Copy-Item .env.example .env
 npm.cmd run dev
 ```
 
-`.env` is ignored by Git. Port defaults to 3000. Add the website's dev origin (for example `http://localhost:5173`) to `CORS_ORIGINS`. Use HTTPS when deploying.
+`.env` is ignored by Git. Port defaults to 3001 (the mobile app's backend uses 3000, so both can run at the same time). Add the website's dev origin (for example `http://localhost:5173`) to `CORS_ORIGINS`. Use HTTPS when deploying.
 
 For a production build:
 
@@ -42,7 +42,7 @@ npm.cmd run build
 npm.cmd start
 ```
 
-`GET http://localhost:3000/health` returns `{ status, service, database }`, where `database` is `connected` or `disconnected`.
+`GET http://localhost:3001/health` returns `{ status, service, database }`, where `database` is `connected` or `disconnected`.
 
 ## Authentication
 
@@ -78,6 +78,9 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/diary-entries` | Create entry referencing an owned trip |
 | PATCH | `/api/diary-entries/:id` | Update owned entry |
 | DELETE | `/api/diary-entries/:id` | Delete owned entry |
+| GET | `/api/diary-entries/:id/photos` | Photos of an entry, each with a signed `url` (anyone who can read the entry) |
+| POST | `/api/diary-entries/:id/photos` | The author adds an uploaded photo `{ storage_path }` (at most 10 per entry) |
+| DELETE | `/api/diary-entries/:id/photos/:photoId` | The author removes a photo; its file is deleted too |
 | GET | `/api/profile` | Own profile, or null if never saved |
 | PATCH | `/api/profile` | Create/update own profile (`username` must be unique: 409 if taken) |
 | GET | `/api/activities?trip_id=ID&limit=20&offset=0` | List own trip plan items; trip filter optional |
@@ -116,9 +119,29 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | PATCH | `/api/trips/:id/share-links/:linkId` | Change `label`, `show_plan`, `show_diary` (owner only) |
 | DELETE | `/api/trips/:id/share-links/:linkId` | Revoke a share link (owner only) |
 | GET | `/api/public/trips/:token` | **No sign-in.** Public view of a shared trip: `{ trip, plan, diary }` |
-| GET | `/api/places/search?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search places to pin on plan items and diary entries (30 searches a minute per user) |
+| GET | `/api/places/lookup?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search any place to pin on plan items and diary entries (30 searches a minute per user) |
+| GET | `/api/places/search?q=Mostar&country=BA&lat=&lon=` | Search cities and towns, like the app: up to 10 `{ place_id, name, country_code, region, latitude, longitude }` |
+| GET | `/api/cities?country=BA` | My cities, A–Z |
+| GET | `/api/explore/featured` | 20 featured destinations in 5 themes, with Wikipedia photo and text |
+| GET | `/api/explore/countries/:code` | A country: capital, population, languages, currencies, about, weather, next holidays |
+| GET | `/api/explore/places/:title` | A place: Wikipedia summary and weather |
+| GET | `/api/explore/holidays?countries=IT,JP&days=90` | Upcoming public holidays in up to 10 countries, soonest first |
+| POST | `/api/cities` | Add a city from the search: `{ place_id, name, country_code, region?, latitude, longitude, status?, visited_at? }`; 409 if already listed |
+| PATCH | `/api/cities/:id` | Change `status` or `visited_at` (moving to the wishlist clears the date) |
+| DELETE | `/api/cities/:id` | Remove a city |
+| GET | `/api/checklist-templates` | Ready-made lists to start from |
+| POST | `/api/storage/avatars` | Upload a profile photo: the body is the image (JPEG, PNG or WebP, at most 5 MB); returns `{ path }` |
+| POST | `/api/storage/trip-photos?trip_id=ID` | Upload a trip photo (cover or diary) into your folder of a trip you are in (at most 10 MB); returns `{ path }` |
+| GET | `/api/storage/:bucket/...path?expires=&signature=` | **No token.** Read a file through a signed link from the API, e.g. `avatar_url`, `cover_url` |
+| DELETE | `/api/storage/:bucket/...path` | Delete your own file (409 while it is still a cover or diary photo) |
+| GET | `/api/trips/:id/checklists` | The trip's shared lists and my personal ones; each has `can_edit` |
+| POST | `/api/trips/:id/checklists` | Create a list: `{ title?, kind? (packing, todo), personal? (default false), templates? }` |
+| GET / PATCH / DELETE | `/api/checklists/:id` | Get, rename (`{ title }`) or delete a list |
+| POST | `/api/checklists/:id/items` | Add items `{ items: [{ text, quantity?, category?, assigned_to? }] }` (up to 50) or `{ template }` |
+| PATCH / DELETE | `/api/checklists/:id/items/:itemId` | Change or tick off an item (`text`, `quantity`, `category`, `assigned_to`, `checked`), or delete it |
+| POST | `/api/checklists/:id/reset` | Untick every item |
 
-Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, place, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
+Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, place, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
 
 ## Sharing trips
 
@@ -167,16 +190,78 @@ The owner can create read-only links for people without an account, e.g. family.
 - **Protection:** the public route is limited to 60 requests per minute per IP. Responses send `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
 - **Views:** the owner sees how often each link was opened (`view_count`, `last_viewed_at`).
 
+### Cities
+
+The same as the app's cities (backend commit `961cf38` there):
+
+- **Collection:** `user_cities` stores `place_id` (the OpenStreetMap ID, `^[NWR][0-9]{1,15}$`, e.g. `R2567380`), `name`, `country_code`, `region`, `latitude`, `longitude`, `status` (`visited` / `wishlist`) and `visited_at`.
+  - A unique index on user + `place_id` lists each city once; a duplicate gets 409 "This city is already on your list."
+  - Everyone sees only their own cities, and a wishlist city has no visit date.
+- **Search:** `GET /api/places/search` asks Photon for cities and towns only (`osm_tag=place:city` and `place:town`).
+  - It keeps only results in `country`, ranked near `lat`/`lon` (the site sends the country's capital), and returns at most 10.
+  - Results are cached for a day, and each request times out after 8 s.
+  - Only the search text and that point leave the server, with User-Agent `Wanderly/0.1 (student travel app)`.
+- **Two place searches:** `/api/places/search` keeps the app's path for cities. The website's older search for any place (hotels, museums, for plan items) is now `/api/places/lookup`. Both use the same Photon client and cache.
+- **Countries:** adding a visited city also marks its country as visited; the site does that, like the app.
+
+### Explore
+
+Ported from the app (backend commit `1c18fdd` there). Explore uses free sources that need no API key; REST Countries now needs one, so it is not used.
+
+| Source | Used for | Cached |
+| --- | --- | --- |
+| Wikidata (one SPARQL query, 15 s timeout) | capital and its position, the largest population value, official languages, current currencies (only those without an end date) | 7 days |
+| Wikipedia | country and place summaries (text, photo, link); the 20 featured destinations in **one** batched request (following `normalized` and `redirects`) | 7 days |
+| Open-Meteo | current weather (WMO code as text and emoji, local time) | 30 minutes |
+| Nager.Date | the next public holidays (`NextPublicHolidays`), up to 8 per country | 12 hours |
+
+- **Privacy:** only country codes and place names are sent, with User-Agent `Wanderly/0.1 (student travel app)`.
+- **Errors:** on 429 the server waits 1 s and retries once. An optional source that is down just leaves its section out.
+- **Code:** all outside requests go through `utils/external-fetch.ts`, which handles the cache, timeouts and the retry. Tests replace it with a fake fetch, so they never reach the internet.
+
 ### Places and the map
 
 Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, country_code?, provider_id? }`. Send `place: null` to remove it.
 
 - **Stored on the record:** the place is saved on the plan item or diary entry itself, so everyone in the trip sees the same pin. Saved `locations` are different: they belong to one user.
-- **Search:** `GET /api/places/search` looks places up with [Photon](https://photon.komoot.io). Photon is free, needs no API key and uses OpenStreetMap data.
+- **Search:** `GET /api/places/lookup` looks places up with [Photon](https://photon.komoot.io). Photon is free, needs no API key and uses OpenStreetMap data.
   - Each result has `name`, `address`, `lat`, `lng`, `country_code`, `provider_id` and `kind` (e.g. hotel, museum).
   - With `lat` and `lng`, results near that point come first. The site sends the middle of the trip's other pins.
 - **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches. If Photon is down, the search returns 503, and items can still be saved without a place.
 - **Share links** show each pin's name, address and coordinates, but not `provider_id`.
+
+### Profile photos and file storage
+
+Files are stored privately in **MongoDB GridFS**, one GridFS bucket per kind of file (`avatars`, `trip-photos`). Paths look like Supabase Storage paths in the mobile app: `<user id>/<file>` for avatars and `<trip id>/<user id>/<file>` for trip photos.
+
+- **Upload:** `POST /api/storage/avatars` with the image as the body. The real type is read from the first bytes (a renamed file is refused with 415). The file goes into the caller's own folder, and the response is `{ path }`.
+- **Set the photo:** `PATCH /api/profile { avatar_path }` accepts only an existing file in the caller's own folder. Replacing or removing (`null`) the photo deletes the old file.
+- **Read:** nothing is public. Profile responses include `avatar_url`, a signed link valid for about an hour (HMAC with a key derived from `JWT_SECRET`). The expiry is rounded to the hour, so the link stays the same and browsers can cache it.
+- **Limits:** 60 uploads an hour per user. Deleting the account deletes the user's files.
+
+### Trip cover and diary photos
+
+- **Upload:** `POST /api/storage/trip-photos?trip_id=ID` (JPEG, PNG or WebP, at most 10 MB). Any member of the trip can upload, always into their own folder of that trip; outsiders get 404.
+- **Cover:** only the owner sets it, with `PATCH /api/trips/:id { cover_image_path }`, and only to their own file of that trip. A new trip cannot have a cover yet (its folder needs the trip's ID). Trip responses include `cover_url` (a signed link, or `null`). Replacing the cover deletes the old file.
+- **Diary photos:** `/api/diary-entries/:id/photos`. Only the author adds or removes them, at most 10 per entry, using their own files of the entry's trip. Anyone who can read the entry sees its photos (a private entry's photos stay with its author).
+- **Who sees a file:** the uploader always; others only the trip's cover and photos of entries shared with the trip. Every file is read through a short-lived signed link.
+- **Clean-up:** removing a photo, deleting an entry, deleting the trip or deleting the account deletes the files as well.
+
+### Packing and to-do lists
+
+A trip can have packing lists and to-do lists (`kind`: `packing` or `todo`). Each item has `text`, `quantity` (1–99), an optional `category` (e.g. Clothes), `checked` (with who ticked it and when) and an optional `assigned_to`, a person in the trip.
+
+| List | Who sees it | Who changes it |
+| --- | --- | --- |
+| Shared (`personal: false`) | everyone in the trip | the owner and editors; a viewer may tick off items assigned to them |
+| Personal (`personal: true`) | only the person who made it | only that person; viewers can have one too |
+
+- **Templates:** `GET /api/checklist-templates` lists Essentials, Beach, City break, Winter and ski, Hiking and camping, Business trip and "Before you go" (a to-do list). Templates can be combined when creating a list, or added later. Items with the same text are added only once.
+- **Limits:** at most 300 items per list (checked in the same database update that adds them) and 50 lists per trip.
+- **Clean-up:**
+  - When someone leaves a trip or is removed, their personal lists in it are deleted and their assigned items become unassigned.
+  - Deleting a trip deletes its lists.
+  - Deleting an account deletes the person's personal lists and unassigns their items everywhere.
 
 ## MongoDB collections
 
@@ -194,6 +279,8 @@ Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, co
 | `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
 | `trip_share_links` | `ShareLink` | Public read-only links: SHA-256 `token_hash`, `show_plan`/`show_diary`, view counter; optional TTL on `expires_at` |
 | `exchange_rates` | `ExchangeRate` | Cached rates per pair and day (unique `base`+`quote`+`date`); today's rates expire after 6 h |
+| `user_cities` | `City` | My visited and wishlist cities; unique per user + `place_id` |
+| `checklists` | `Checklist` | Packing and to-do lists of a trip, with their items inside (`items[]`); `personal` lists are only for their creator |
 | `geocode_cache` | `GeocodeCache` | Place search results per normalised query; TTL removes them after 7 days |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
 
@@ -211,7 +298,7 @@ The tests start the compiled app over real HTTP against a **real MongoDB server*
 
 ## Swagger
 
-Start the API and open `http://localhost:3000/api-docs`. Run **Auth → Register** or **Login**, copy `session.access_token`, click **Authorize**, paste the token, then use **Try it out** on any route. Request bodies are generated from the Zod validators.
+Start the API and open `http://localhost:3001/api-docs`. Run **Auth → Register** or **Login**, copy `session.access_token`, click **Authorize**, paste the token, then use **Try it out** on any route. Request bodies are generated from the Zod validators.
 
 ## Postman
 

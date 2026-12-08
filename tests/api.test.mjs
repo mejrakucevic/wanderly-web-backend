@@ -6,8 +6,9 @@ import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
 import { setRateProvider } from '../dist/services/fx.service.js';
-import { fromPhoton, setGeoProvider } from '../dist/services/geo.service.js';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
+import { clearExternalCache, setExternalFetch } from '../dist/utils/external-fetch.js';
+import { citiesFromPhoton, fromPhoton, setCityProvider, setGeoProvider } from '../dist/services/geo.service.js';
+import { Activity, Checklist, City, Country, DiaryPhoto, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
 const MONGODB_URI = process.env.MONGODB_TEST_URI ?? `mongodb://127.0.0.1:27017/wanderly_test_${process.pid}`;
@@ -56,13 +57,13 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 57); // 56 API routes + /health
+      assert.equal(operations.length, 84); // 83 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
       for (const [path, item] of Object.entries(openApiDocument.paths)) {
         for (const [method, operation] of Object.entries(item)) {
-          const example = operation.requestBody?.content['application/json'].example;
+          const example = operation.requestBody?.content['application/json']?.example;
           // Resource PATCH examples change one field; the password change needs both passwords.
           if (example && method === 'patch' && path !== '/api/auth/password') assert.equal(Object.keys(example).length, 1, operation.summary);
         }
@@ -237,6 +238,278 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       await Profile.updateOne({ _id: bob._id }, { username: 'bob_travels' });
       assert.equal((await patch('/api/profile', { username: 'bob_travels' })).status, 409);
       assert.equal((await Profile.findById(bob._id)).full_name, 'Bob');
+    });
+    await t.test('profile photo: private storage, own folder only, replaced files deleted', async () => {
+      // Tiny files that start like real images; the server checks the first bytes, not the name.
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]);
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 2)]);
+      const upload = async (body, type = 'image/png', as = token) => {
+        const response = await fetch(`${base}/api/storage/avatars`, { method: 'POST', headers: { 'Content-Type': type, ...(as ? { Authorization: `Bearer ${as}` } : {}) }, body });
+        return { status: response.status, data: await response.json() };
+      };
+      const aliceId = (await request('/api/me')).data.id;
+      const bobToken = jwt.sign({ email: bob.email, ver: 0 }, auth.jwtSecret, { subject: bob.id, jwtid: 'bob-avatar', expiresIn: '1h' });
+
+      assert.equal((await upload(png, 'image/png', null)).status, 401);
+      assert.equal((await upload(Buffer.from('<svg onload=alert(1)>'), 'image/png')).status, 415); // not really an image
+      assert.equal((await upload(Buffer.alloc(0), 'image/png')).status, 400);
+      assert.equal((await upload(Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]))).status, 413);
+      assert.equal((await fetch(`${base}/api/storage/nope`, { method: 'POST', headers: { 'Content-Type': 'image/png', Authorization: `Bearer ${token}` }, body: png })).status, 400);
+
+      const first = await upload(png);
+      assert.equal(first.status, 201);
+      assert.match(first.data.path, new RegExp(`^${aliceId}/[a-f0-9]{24}\\.png$`));
+      const bobs = await upload(jpeg, 'image/jpeg', bobToken);
+      assert.match(bobs.data.path, /\.jpg$/);
+
+      // Only a file in your own folder that exists.
+      assert.equal((await patch('/api/profile', { avatar_path: bobs.data.path })).status, 400);
+      assert.equal((await patch('/api/profile', { avatar_path: `${aliceId}/missing.png` })).status, 400);
+      assert.equal((await patch('/api/profile', { avatar_path: `${aliceId}/../${bobs.data.path}` })).status, 400);
+      const set = await patch('/api/profile', { avatar_path: first.data.path });
+      assert.equal(set.status, 200);
+      assert.match(set.data.avatar_url, /^\/api\/storage\/avatars\/.+\?expires=\d+&signature=[\w-]+$/);
+      assert.equal((await request('/api/profile')).data.avatar_url, set.data.avatar_url); // same link within the hour
+
+      // The signed link is the only way to read it.
+      const image = await fetch(`${base}${set.data.avatar_url}`);
+      assert.equal(image.status, 200);
+      assert.equal(image.headers.get('content-type'), 'image/png');
+      assert.match(image.headers.get('cache-control'), /^private, max-age=\d+$/);
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+      const [path, query] = set.data.avatar_url.split('?');
+      assert.equal((await fetch(`${base}${path}`)).status, 403);
+      const tampered = query.replace(/signature=(.)/, (_, first) => `signature=${first === 'A' ? 'B' : 'A'}`); // always a different first character
+      assert.equal((await fetch(`${base}${path}?${tampered}`)).status, 403);
+      assert.equal((await fetch(`${base}${path}?expires=1700000000&signature=${query.split('signature=')[1]}`)).status, 403);
+      assert.equal((await fetch(`${base}/api/storage/avatars/${bobs.data.path}?${query}`)).status, 403); // a signature fits one file
+
+      // Replacing deletes the old file; removing deletes the current one.
+      const second = await upload(jpeg, 'image/jpeg');
+      assert.equal((await patch('/api/profile', { avatar_path: second.data.path })).status, 200);
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      assert.equal(await fileExists('avatars', first.data.path), false);
+      assert.equal(await fileExists('avatars', second.data.path), true);
+      assert.equal((await patch('/api/profile', { avatar_path: null })).data.avatar_url, null);
+      assert.equal(await fileExists('avatars', second.data.path), false);
+      assert.equal(await fileExists('avatars', bobs.data.path), true);
+      const third = await upload(png);
+      await patch('/api/profile', { avatar_path: third.data.path }); // removed with the account below
+      globalThis.aliceAvatarPath = third.data.path;
+    });
+    await t.test('cities: search like the app, own list only, one row per place, wishlist has no date', async () => {
+      const feature = (osm_type, osm_id, name, countrycode, [lon, lat], extra = {}) => ({ properties: { osm_type, osm_id, name, countrycode, ...extra }, geometry: { coordinates: [lon, lat] } });
+      const mostar = feature('R', 1855364, 'Mostar', 'ba', [17.81, 43.34], { state: 'Federation of Bosnia and Herzegovina' });
+      const photon = [
+        mostar, mostar, // the same place twice
+        feature('N', 99, 'Mostar Street', 'US', [-80, 40]), // another country
+        feature('X', 1, 'Odd', 'BA', [18, 44]), // not an OpenStreetMap ID
+        feature('N', 2, 'Trebinje', 'BA', [18.34, 42.71], { county: 'Herzegovina' }),
+      ];
+      assert.deepEqual(citiesFromPhoton(photon, 'BA'), [
+        { place_id: 'R1855364', name: 'Mostar', country_code: 'BA', region: 'Federation of Bosnia and Herzegovina', latitude: 43.34, longitude: 17.81 },
+        { place_id: 'N2', name: 'Trebinje', country_code: 'BA', region: 'Herzegovina', latitude: 42.71, longitude: 18.34 },
+      ]);
+
+      const asked = [];
+      setCityProvider(async (params) => { asked.push(params.toString()); return params.get('q') === 'down' ? Promise.reject(new Error('down')) : { features: photon }; });
+      const found = await request('/api/places/search?q=Mostar&country=BA&lat=43.86&lon=18.41');
+      assert.equal(found.status, 200);
+      assert.deepEqual(found.data.map((c) => c.place_id), ['R1855364', 'N2']);
+      // Only the text, the city/town filter and the ranking point are sent.
+      assert.equal(asked[0], 'q=Mostar&limit=20&lang=en&osm_tag=place%3Acity&osm_tag=place%3Atown&lat=43.86&lon=18.41');
+      assert.equal((await request('/api/places/search?q=Mostar&country=BA&lat=43.86&lon=18.41')).data.length, 2);
+      assert.equal(asked.length, 1); // cached
+      assert.equal((await request('/api/places/search?q=down')).status, 503);
+      assert.equal((await request('/api/places/search?q=M')).status, 400);
+      assert.equal((await request('/api/places/search?q=Mostar&country=bosnia')).status, 400);
+      setCityProvider(null);
+
+      // My cities: add, duplicate, change, list by country, remove.
+      const city = { ...found.data[0], status: 'visited', visited_at: '2026-07-01' };
+      const added = await post('/api/cities', city);
+      assert.equal(added.status, 201);
+      assert.deepEqual([added.data.place_id, added.data.status, added.data.visited_at], ['R1855364', 'visited', '2026-07-01']);
+      const duplicate = await post('/api/cities', city);
+      assert.deepEqual([duplicate.status, duplicate.data.error], [409, 'This city is already on your list.']);
+      assert.equal((await post('/api/cities', { ...city, place_id: '1855364' })).status, 400);
+      assert.equal((await post('/api/cities', { ...city, place_id: 'N5', user_id: bob.id })).status, 400);
+      const wish = await post('/api/cities', { ...found.data[1], status: 'wishlist', visited_at: '2026-07-02' });
+      assert.equal(wish.data.visited_at, null); // a wishlist city has no visit date
+      const moved = await patch(`/api/cities/${added.data.id}`, { status: 'wishlist' });
+      assert.deepEqual([moved.data.status, moved.data.visited_at], ['wishlist', null]);
+      assert.equal((await patch(`/api/cities/${added.data.id}`, {})).status, 400);
+
+      // Bob's cities stay his.
+      const bobCity = await City.create({ user_id: bob._id, place_id: 'R1855364', name: 'Mostar', country_code: 'BA', latitude: 43.34, longitude: 17.81 });
+      assert.deepEqual((await request('/api/cities?country=BA')).data.map((c) => c.name), ['Mostar', 'Trebinje']);
+      assert.equal((await request('/api/cities?country=PT')).data.length, 0);
+      assert.equal((await patch(`/api/cities/${bobCity.id}`, { status: 'wishlist' })).status, 404);
+      assert.equal((await del(`/api/cities/${bobCity.id}`)).status, 404);
+      assert.equal((await del(`/api/cities/${wish.data.id}`)).status, 204);
+      assert.equal((await request('/api/cities')).data.length, 1); // Mostar stays, removed with the account
+    });
+    await t.test('explore: real country facts, places, holidays and featured destinations (same as the app)', async () => {
+      const asked = [];
+      const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+      let wikipediaCalls = 0;
+      clearExternalCache();
+      setExternalFetch(async (input) => {
+        const url = String(input);
+        asked.push(url);
+        if (url.startsWith('https://query.wikidata.org/sparql')) {
+          if (!decodeURIComponent(url).includes('"BA"')) return json({ results: { bindings: [] } });
+          return json({ results: { bindings: [
+            { countryLabel: { value: 'Bosnia and Herzegovina' }, capitalLabel: { value: 'Sarajevo' }, population: { value: '3816459' }, coord: { value: 'Point(18.41 43.86)' }, languages: { value: 'Bosnian|Croatian' }, currencies: { value: 'BAM' }, article: { value: 'https://en.wikipedia.org/wiki/Bosnia_and_Herzegovina' } },
+            { countryLabel: { value: 'Bosnia and Herzegovina' }, capitalLabel: { value: 'Sarajevo' }, population: { value: '3500000' }, languages: { value: 'Serbian' }, currencies: { value: 'BAM' } },
+          ] } });
+        }
+        if (url.includes('/rest_v1/page/summary/')) {
+          if (url.endsWith('/Nowhere_place')) return json({ title: 'Not found' }, 404);
+          return json({ title: decodeURIComponent(url.split('/summary/')[1]).replace(/_/g, ' '), description: 'A place', extract: 'About it.', thumbnail: { source: 'https://upload.wikimedia.org/t.jpg' }, coordinates: { lat: 35, lon: 135.7 }, content_urls: { mobile: { page: 'https://en.m.wikipedia.org/wiki/X' } } });
+        }
+        if (url.startsWith('https://en.wikipedia.org/w/api.php')) {
+          wikipediaCalls += 1;
+          // The first answer is "too many requests": the server waits a second and asks once more.
+          if (wikipediaCalls === 1) return json({}, 429);
+          const titles = new URL(url).searchParams.get('titles').split('|');
+          return json({ query: {
+            normalized: [{ from: 'Queenstown, New Zealand', to: 'Queenstown, NZ' }],
+            redirects: [{ from: 'Queenstown, NZ', to: 'Queenstown' }],
+            pages: titles.map((title) => ({ title: title === 'Queenstown, New Zealand' ? 'Queenstown' : title, description: 'Nice', extract: 'Lovely.', thumbnail: { source: 'https://upload.wikimedia.org/x.jpg' }, fullurl: 'https://en.wikipedia.org/wiki/X' })),
+          } });
+        }
+        if (url.startsWith('https://date.nager.at/')) {
+          const code = url.split('/').pop();
+          return json([{ date: new Date(Date.now() + 86400000).toISOString().slice(0, 10), name: `${code} Day`, localName: `${code} dan` }, { date: '2099-01-01', name: 'Far away', localName: 'Daleko' }]);
+        }
+        if (url.startsWith('https://api.open-meteo.com/')) return json({ current: { temperature_2m: 3.6, weather_code: 3, time: '2026-12-07T21:00' }, timezone: 'Europe/Sarajevo' });
+        throw new Error(`Unexpected request ${url}`);
+      });
+
+      const country = await request('/api/explore/countries/BA');
+      assert.equal(country.status, 200);
+      assert.equal(country.data.capital, 'Sarajevo');
+      assert.equal(country.data.population, 3816459); // the larger of two population statements
+      assert.deepEqual(country.data.languages.sort(), ['Bosnian', 'Croatian', 'Serbian']);
+      assert.deepEqual(country.data.currencies, ['BAM']);
+      assert.deepEqual(country.data.capital_coordinates, { latitude: 43.86, longitude: 18.41 });
+      assert.deepEqual([country.data.weather.temperature_c, country.data.weather.text, country.data.weather.emoji], [4, 'Overcast', '☁️']);
+      assert.equal(country.data.about.title, 'Bosnia and Herzegovina');
+      assert.equal(country.data.holidays[0].name, 'BA Day');
+      assert.deepEqual(country.data.sources, ['Wikidata', 'Wikipedia', 'Nager.Date', 'Open-Meteo']);
+      assert.equal((await request('/api/explore/countries/XX')).status, 404);
+      assert.equal((await request('/api/explore/countries/bosnia')).status, 400);
+      assert.equal((await request('/api/explore/countries/BA', { as: null })).status, 401);
+
+      const place = await request('/api/explore/places/Kyoto');
+      assert.equal(place.status, 200);
+      assert.equal(place.data.image, 'https://upload.wikimedia.org/t.jpg');
+      assert.equal(place.data.weather.emoji, '☁️');
+      assert.equal((await request('/api/explore/places/Nowhere%20place')).status, 404);
+
+      const holidays = await request('/api/explore/holidays?countries=it,JP&days=30');
+      assert.deepEqual(holidays.data.map((h) => h.country_code), ['IT', 'JP']); // "Far away" is outside 30 days
+      assert.equal((await request('/api/explore/holidays?countries=')).status, 400);
+      assert.equal((await request('/api/explore/holidays?countries=AT,BE,CH,DE,ES,FR,GR,HR,IT,NL,PT')).status, 400); // at most 10
+
+      const featured = await request('/api/explore/featured');
+      assert.equal(featured.status, 200);
+      assert.equal(featured.data.destinations.length, 20); // one batched request, with the 429 retried once
+      assert.equal(asked.filter((url) => url.startsWith('https://en.wikipedia.org/w/api.php')).length, 2);
+      assert.equal(featured.data.destinations.find((d) => d.country_code === 'NZ').name, 'Queenstown'); // normalized + redirected title
+      assert.deepEqual(featured.data.themes.map((theme) => theme.id), ['nature', 'adventure', 'beach', 'culture', 'city']);
+      assert.equal((await request('/api/explore/featured')).data.destinations.length, 20);
+      assert.equal(asked.filter((url) => url.startsWith('https://en.wikipedia.org/w/api.php')).length, 2); // cached
+
+      // Only country codes and place names go out: never tokens, emails or user IDs.
+      const aliceId = (await request('/api/me')).data.id;
+      assert.ok(asked.every((url) => !url.includes(aliceId) && !url.includes('example.com') && !url.includes(token)));
+      setExternalFetch((...args) => fetch(...args));
+      clearExternalCache();
+    });
+    await t.test('trip photos: cover and diary photos stay in the uploader’s folder of the trip, read through signed links', async () => {
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 3)]);
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `p-${user.id}`, expiresIn: '1h' });
+      const [carol, dave] = await Promise.all(['photo-carol', 'photo-dave'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const asCarol = tokenFor(carol), asDave = tokenFor(dave);
+      const aliceId = (await request('/api/me')).data.id;
+      const upload = async (tripId, as = token, body = jpeg) => {
+        const response = await fetch(`${base}/api/storage/trip-photos?trip_id=${tripId}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${as}` }, body });
+        return { status: response.status, data: await response.json() };
+      };
+      const removeFile = async (path, as = token) => (await fetch(`${base}/api/storage/trip-photos/${path}`, { method: 'DELETE', headers: { Authorization: `Bearer ${as}` } })).status;
+
+      // No cover at creation: the folder needs the trip's ID.
+      assert.equal((await post('/api/trips', { title: 'P', destination: 'Oslo', start_date: '2027-09-01', end_date: '2027-09-03', cover_image_path: 'x/y/z.jpg' })).status, 400);
+      const trip = (await post('/api/trips', { title: 'Photos', destination: 'Oslo', start_date: '2027-09-01', end_date: '2027-09-03' })).data;
+      assert.equal(trip.cover_url, null);
+      await TripMember.create([{ trip_id: trip.id, user_id: carol.id, role: 'viewer', added_by: aliceId }]);
+
+      // Uploads go only into your own folder of a trip you are in, 10 MB at most.
+      assert.equal((await upload(trip.id, asDave)).status, 404);
+      assert.equal((await upload('not-an-id')).status, 400);
+      assert.equal((await upload(trip.id, token, Buffer.concat([jpeg, Buffer.alloc(10 * 1024 * 1024)]))).status, 413);
+      const cover = await upload(trip.id);
+      assert.equal(cover.status, 201);
+      assert.match(cover.data.path, new RegExp(`^${trip.id}/${aliceId}/[a-f0-9]{24}\\.jpg$`));
+      const carolsFile = (await upload(trip.id, asCarol)).data.path; // viewers can upload for their diary
+
+      // Cover: the owner's own file of this trip only.
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: carolsFile })).status, 400);
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: `${aliceTrip}/${aliceId}/x.jpg` })).status, 400);
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: `${trip.id}/${aliceId}/missing.jpg` })).status, 400);
+      const covered = await patch(`/api/trips/${trip.id}`, { cover_image_path: cover.data.path });
+      assert.equal(covered.data.cover_image_path, cover.data.path);
+      assert.match(covered.data.cover_url, /^\/api\/storage\/trip-photos\/.+\?expires=\d+&signature=/);
+      const seen = await request(`/api/trips/${trip.id}`, { as: asCarol }); // members see the cover
+      assert.equal((await fetch(`${base}${seen.data.cover_url}`)).status, 200);
+      assert.equal(await removeFile(cover.data.path), 409); // still the cover
+
+      // Diary photos: the author adds (max 10) and removes; readers of the entry see them.
+      const entry = (await post('/api/diary-entries', { trip_id: trip.id, title: 'Fjords', visibility: 'trip' })).data;
+      const photos = `/api/diary-entries/${entry.id}/photos`;
+      assert.equal((await post(photos, { storage_path: `${trip.id}/${aliceId}/../x.jpg` })).status, 400);
+      assert.equal((await post(photos, { storage_path: carolsFile })).status, 400); // not my file
+      assert.equal((await post(photos, { storage_path: `${trip.id}/${aliceId}/a.gif` })).status, 400);
+      const file = (await upload(trip.id)).data.path;
+      const added = await post(photos, { storage_path: file });
+      assert.equal(added.status, 201);
+      assert.equal(added.data.user_id, aliceId);
+      const listed = await request(photos, { as: asCarol });
+      assert.equal(listed.data.length, 1);
+      assert.equal((await fetch(`${base}${listed.data[0].url}`)).status, 200);
+      assert.equal((await request(photos, { as: asDave })).status, 404); // outside the trip
+      assert.equal((await request(photos, { as: asCarol, method: 'POST', body: { storage_path: carolsFile } })).status, 403); // not the author
+      assert.equal((await request(`${photos}/${added.data.id}`, { as: asCarol, method: 'DELETE' })).status, 403);
+      const many = await Promise.all(Array.from({ length: 9 }, () => upload(trip.id)));
+      for (const extra of many) assert.equal((await post(photos, { storage_path: extra.data.path })).status, 201);
+      const eleventh = (await upload(trip.id)).data.path;
+      assert.equal((await post(photos, { storage_path: eleventh })).status, 400); // at most 10
+      assert.equal(await removeFile(eleventh, asCarol), 404); // not hers
+      assert.equal(await removeFile(eleventh), 204); // the uploader removes an unused file
+      assert.equal(await removeFile(file), 409); // still a diary photo
+      assert.equal((await del(`${photos}/${added.data.id}`)).status, 204);
+      assert.equal(await fileExists('trip-photos', file), false); // its file went too
+      assert.equal((await request(photos)).data.length, 9);
+
+      // A private entry's photos stay with its author.
+      const secret = (await post('/api/diary-entries', { trip_id: trip.id, title: 'Mine' })).data;
+      const secretFile = (await upload(trip.id)).data.path;
+      await post(`/api/diary-entries/${secret.id}/photos`, { storage_path: secretFile });
+      assert.equal((await request(`/api/diary-entries/${secret.id}/photos`, { as: asCarol })).status, 404);
+      // Deleting the entry deletes its photos and files.
+      assert.equal((await del(`/api/diary-entries/${secret.id}`)).status, 204);
+      assert.equal(await fileExists('trip-photos', secretFile), false);
+
+      // Replacing the cover deletes the old file; deleting the trip deletes every photo.
+      const newCover = (await upload(trip.id)).data.path;
+      await patch(`/api/trips/${trip.id}`, { cover_image_path: newCover });
+      assert.equal(await fileExists('trip-photos', cover.data.path), false);
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
+      assert.equal(await DiaryPhoto.countDocuments({ entry_id: entry.id }), 0);
+      for (const path of [newCover, carolsFile, many[0].data.path]) assert.equal(await fileExists('trip-photos', path), false);
     });
     await t.test('locations: owner-only CRUD, coordinates validated, delete unlinks diary entries', async () => {
       const place = { name: 'Belém Tower', city: 'Lisbon', country_code: 'PT', latitude: 38.69, longitude: -9.21 };
@@ -455,6 +728,97 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       setRateProvider(null);
       assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
     });
+    await t.test('checklists: templates, shared and personal lists, roles, assignments, limits and clean-up', async () => {
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `c-${user.id}`, expiresIn: '1h' });
+      const [carol, dave, erin] = await Promise.all(['carol', 'dave', 'erin'].map((name) => User.findOne({ email: `${name}@example.com` })));
+      const asCarol = tokenFor(carol), asDave = tokenFor(dave), asErin = tokenFor(erin);
+      const call = (as, path, method = 'GET', body) => request(path, { as, method, body });
+      const { CHECKLIST_TEMPLATES } = await import('../dist/data/checklist-templates.js');
+
+      const templates = await request('/api/checklist-templates');
+      assert.deepEqual(templates.data.map((tpl) => tpl.id), ['essentials', 'beach', 'city', 'winter', 'hiking', 'business', 'before-you-go']);
+      assert.ok(templates.data.every((tpl) => tpl.items.length > 0));
+
+      // A trip with Carol as editor and Dave as viewer; Erin is not in it.
+      const trip = (await post('/api/trips', { title: 'Packing test', destination: 'Split', start_date: '2027-07-01', end_date: '2027-07-08' })).data;
+      const aliceId = (await request('/api/me')).data.id;
+      await TripMember.create([{ trip_id: trip.id, user_id: carol.id, role: 'editor', added_by: aliceId }, { trip_id: trip.id, user_id: dave.id, role: 'viewer', added_by: aliceId }]);
+
+      // Shared lists need the owner or an editor; templates are combined without duplicates.
+      assert.equal((await call(asDave, `/api/trips/${trip.id}/checklists`, 'POST', { templates: ['beach'] })).status, 403);
+      assert.equal((await call(asErin, `/api/trips/${trip.id}/checklists`, 'POST', { personal: true })).status, 404);
+      assert.equal((await post(`/api/trips/${trip.id}/checklists`, { templates: ['nope'] })).status, 400);
+      const shared = await post(`/api/trips/${trip.id}/checklists`, { templates: ['essentials', 'beach', 'beach'] });
+      assert.equal(shared.status, 201);
+      const expected = new Set([...CHECKLIST_TEMPLATES[0].items, ...CHECKLIST_TEMPLATES[1].items].map((item) => item.text.toLowerCase())).size;
+      assert.deepEqual([shared.data.title, shared.data.kind, shared.data.personal, shared.data.items.length, shared.data.can_edit], ['Essentials', 'packing', false, expected, true]);
+      assert.match(shared.data.items[0].id, /^[a-f0-9]{24}$/);
+      assert.equal(shared.data.items[0]._id, undefined);
+      const listUrl = `/api/checklists/${shared.data.id}`;
+      const todo = await call(asCarol, `/api/trips/${trip.id}/checklists`, 'POST', { templates: ['before-you-go'], title: 'Before Split' });
+      assert.deepEqual([todo.data.kind, todo.data.title, todo.data.can_edit], ['todo', 'Before Split', true]);
+
+      // Anyone in the trip can keep a personal list; nobody else sees it.
+      const mine = await call(asDave, `/api/trips/${trip.id}/checklists`, 'POST', { personal: true, title: 'My bag' });
+      assert.deepEqual([mine.status, mine.data.can_edit, mine.data.items.length], [201, true, 0]);
+      assert.equal((await call(asDave, `/api/checklists/${mine.data.id}/items`, 'POST', { items: [{ text: 'Book', quantity: 2 }, { text: 'Camera', category: 'Electronics' }] })).data.items.length, 2);
+      assert.equal((await call(asDave, `/api/checklists/${mine.data.id}/items`, 'POST', { items: [{ text: 'x', assigned_to: aliceId }] })).status, 400);
+      assert.equal((await request(`/api/checklists/${mine.data.id}`)).status, 404); // not even the trip owner
+      assert.deepEqual((await request(`/api/trips/${trip.id}/checklists`)).data.map((list) => list.title), ['Essentials', 'Before Split']);
+      assert.deepEqual((await call(asDave, `/api/trips/${trip.id}/checklists`)).data.map((list) => [list.title, list.can_edit]), [['Essentials', false], ['Before Split', false], ['My bag', true]]);
+      assert.equal((await call(asErin, `/api/trips/${trip.id}/checklists`)).status, 404);
+      assert.equal((await call(asErin, listUrl)).status, 404);
+
+      // Editors add and assign items; only people in the trip can be assigned.
+      const added = await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: 'Dry bag', category: 'Gear', assigned_to: dave.id }, { text: 'Speaker' }] });
+      assert.equal(added.status, 201);
+      const dryBag = added.data.items.find((item) => item.text === 'Dry bag');
+      const speaker = added.data.items.find((item) => item.text === 'Speaker');
+      assert.deepEqual([dryBag.assigned_to, dryBag.quantity, dryBag.checked], [dave.id, 1, false]);
+      assert.equal((await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: 'x', assigned_to: erin.id }] })).status, 400);
+      assert.equal((await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: '' }] })).status, 400);
+      assert.equal((await call(asCarol, `${listUrl}/items`, 'POST', { items: [{ text: 'x', quantity: 0 }] })).status, 400);
+      assert.equal((await call(asDave, `${listUrl}/items`, 'POST', { items: [{ text: 'x' }] })).status, 403);
+      const sizeBefore = added.data.items.length;
+      assert.equal((await post(`${listUrl}/items`, { template: 'beach' })).data.items.length, sizeBefore); // all already there
+
+      // A viewer may tick off what is assigned to them, and nothing else.
+      const ticked = await call(asDave, `${listUrl}/items/${dryBag.id}`, 'PATCH', { checked: true });
+      const tickedItem = ticked.data.items.find((item) => item.id === dryBag.id);
+      assert.deepEqual([ticked.status, tickedItem.checked, tickedItem.checked_by], [200, true, dave.id]);
+      assert.ok(tickedItem.checked_at);
+      assert.equal((await call(asDave, `${listUrl}/items/${dryBag.id}`, 'PATCH', { text: 'Wet bag' })).status, 403);
+      assert.equal((await call(asDave, `${listUrl}/items/${speaker.id}`, 'PATCH', { checked: true })).status, 403);
+      assert.equal((await call(asDave, listUrl, 'DELETE')).status, 403);
+      const edited = await call(asCarol, `${listUrl}/items/${speaker.id}`, 'PATCH', { text: 'Bluetooth speaker', quantity: 2, checked: true });
+      assert.deepEqual(['text', 'quantity', 'checked'].map((key) => edited.data.items.find((item) => item.id === speaker.id)[key]), ['Bluetooth speaker', 2, true]);
+      assert.equal((await call(asCarol, `${listUrl}/items/${missingId}`, 'PATCH', { checked: true })).status, 404);
+      assert.equal((await call(asCarol, `${listUrl}/items/${speaker.id}`, 'PATCH', {})).status, 400);
+
+      // Untick everything (packing for the way home), rename, delete an item.
+      const reset = await call(asCarol, `${listUrl}/reset`, 'POST');
+      assert.ok(reset.data.items.every((item) => !item.checked && item.checked_by === null));
+      assert.equal((await call(asCarol, listUrl, 'PATCH', { title: 'Family packing' })).data.title, 'Family packing');
+      assert.equal((await call(asCarol, `${listUrl}/items/${speaker.id}`, 'DELETE')).data.items.length, sizeBefore - 1);
+      assert.equal((await call(asCarol, `${listUrl}/items/${speaker.id}`, 'DELETE')).status, 404);
+
+      // At most 300 items per list.
+      const big = (await post(`/api/trips/${trip.id}/checklists`, { title: 'Big' })).data;
+      const fifty = Array.from({ length: 50 }, (_, i) => ({ text: `Thing ${i}` }));
+      for (let round = 0; round < 6; round += 1) assert.equal((await post(`/api/checklists/${big.id}/items`, { items: fifty })).status, 201);
+      assert.equal((await post(`/api/checklists/${big.id}/items`, { items: [{ text: 'One too many' }] })).status, 400);
+      assert.equal((await del(`/api/checklists/${big.id}`)).status, 204);
+
+      // Leaving the trip removes your personal lists there and unassigns your items.
+      assert.equal((await call(asDave, `/api/trips/${trip.id}/members/${dave.id}`, 'DELETE')).status, 204);
+      assert.equal(await Checklist.countDocuments({ _id: mine.data.id }), 0);
+      assert.equal((await request(listUrl)).data.items.find((item) => item.id === dryBag.id).assigned_to, null);
+      assert.equal((await call(asDave, listUrl)).status, 404);
+
+      // Deleting the trip deletes its lists.
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
+      assert.equal(await Checklist.countDocuments({ trip_id: trip.id }), 0);
+    });
     await t.test('places: search is cached and validated, pins are stored on plan items and diary entries', async () => {
       // Photon's GeoJSON becomes a short name, a readable address and rounded coordinates.
       assert.deepEqual(fromPhoton({
@@ -469,7 +833,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
         if (q === 'broken') throw new Error('down');
         return [{ name: q, address: null, lat: lat ?? 38.7, lng: -9.1, country_code: 'PT', provider_id: `osm:N${calls}`, kind: 'city' }];
       });
-      const search = (query) => request(`/api/places/search?${query}`);
+      const search = (query) => request(`/api/places/lookup?${query}`);
       const first = await search('q=Alfama');
       assert.equal(first.status, 200);
       assert.equal(first.data[0].name, 'Alfama');
@@ -481,7 +845,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await search('q=Alfama&lat=38.7')).status, 400);
       assert.equal((await search('q=Alfama&lat=95&lng=0')).status, 400);
       assert.equal((await search('q=broken')).status, 503);
-      assert.equal((await request('/api/places/search?q=Alfama', { as: null })).status, 401);
+      assert.equal((await request('/api/places/lookup?q=Alfama', { as: null })).status, 401);
       setGeoProvider(null);
 
       // Pins: stored on the record, validated, removable.
@@ -589,17 +953,25 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.ok(await Activity.exists({ trip_id: aliceTrip, user_id: carol._id })); // another member's item
       assert.ok(await TripInvite.countDocuments({ trip_id: aliceTrip }) >= 1);
       assert.equal((await del(`/api/trips/${aliceTrip}`)).status, 204);
-      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite, ShareLink]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
+      for (const model of [Activity, Expense, DiaryEntry, TripMember, TripInvite, ShareLink, Checklist]) assert.equal(await model.countDocuments({ trip_id: aliceTrip }), 0, model.modelName);
       assert.equal(await Activity.countDocuments({ trip_id: bobTrip._id }), 1);
     });
     await t.test('deleting the account needs the password and removes all of my data only', async () => {
       const aliceId = (await request('/api/me')).data.id;
-      await post('/api/trips', validTrip);
+      const lastTrip = (await post('/api/trips', validTrip)).data;
+      // A photo in my own trip is both a trip file and in my folder: both clean-ups find it.
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 1)]);
+      const uploaded = await fetch(`${base}/api/storage/trip-photos?trip_id=${lastTrip.id}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${token}` }, body: jpeg });
+      const tripPhoto = (await uploaded.json()).path;
+      await patch(`/api/trips/${lastTrip.id}`, { cover_image_path: tripPhoto });
       assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'wrong' } })).status, 401);
       assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'brand-new-password' } })).status, 204);
       assert.equal((await request('/api/me')).status, 401);
-      for (const model of [Trip, Activity, Expense, DiaryEntry, Country, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
+      for (const model of [Trip, Activity, Expense, DiaryEntry, Country, City, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
       assert.equal(await Profile.countDocuments({ _id: aliceId }), 0);
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      assert.equal(await fileExists('avatars', globalThis.aliceAvatarPath), false); // photos go with the account
+      assert.equal(await fileExists('trip-photos', tripPhoto), false);
       assert.equal(await User.countDocuments({ email: 'alice@example.com' }), 0);
       assert.ok(await User.exists({ _id: bob._id }));
       assert.equal(await Trip.countDocuments({ user_id: bob._id }), 1);

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
+import { createCity, updateCity } from '../validators/city.validator.js';
+import { addItems, createChecklist, updateChecklist, updateItem } from '../validators/checklist.validator.js';
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
 import { createLocation, updateLocation } from '../validators/location.validator.js';
 import { createInvite, updateMember } from '../validators/member.validator.js';
@@ -80,7 +82,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -175,13 +177,110 @@ export const openApiDocument = {
         { name: 'date', in: 'query', schema: { type: 'string', format: 'date' } },
       ], responses: { 200: ok('{ from, to, date, rate, rate_date, source }'), 400: errors[400], 401: errors[401], 503: errorResponse('Rate service unavailable') } },
     },
+    '/api/checklist-templates': {
+      get: { tags: ['Checklists'], summary: 'Ready-made lists: essentials, beach, city, winter, hiking, business, before you go', responses: { 200: ok('[{ id, title, kind, description, items[] }]'), 401: errors[401] } },
+    },
+    '/api/trips/{id}/checklists': {
+      parameters: [idParameter],
+      get: { tags: ['Checklists'], summary: 'The trip\'s shared lists and my personal ones, each with can_edit', responses: { 200: ok('Array of lists with items'), ...errors, 404: errorResponse('Trip not found') } },
+      post: { tags: ['Checklists'], summary: 'Create a list, optionally from templates (shared: owner or editor; personal: anyone in the trip)', requestBody: body(createChecklist, { templates: ['essentials', 'beach'], personal: false }), responses: { 201: ok('The list with its items'), ...errors, 403: errorResponse('Viewers can only make personal lists'), 404: errorResponse('Trip not found') } },
+    },
+    '/api/checklists/{id}': {
+      parameters: [idParameter],
+      get: { tags: ['Checklists'], summary: 'Get a list', responses: { 200: ok('List'), ...errors, 404: errorResponse('List not found') } },
+      patch: { tags: ['Checklists'], summary: 'Rename a list', requestBody: body(updateChecklist, { title: 'Family packing' }), responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+      delete: { tags: ['Checklists'], summary: 'Delete a list', responses: { 204: { description: 'Deleted' }, ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+    },
+    '/api/checklists/{id}/items': {
+      parameters: [idParameter],
+      post: { tags: ['Checklists'], summary: 'Add items ({ items: [...] }, up to 50) or a template\'s missing items ({ template })', requestBody: body(addItems, { items: [{ text: 'Sunscreen', category: 'Toiletries' }] }), responses: { 201: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+    },
+    '/api/checklists/{id}/items/{itemId}': {
+      parameters: [idParameter, { name: 'itemId', in: 'path', required: true, schema: { type: 'string', pattern: '^[a-f0-9]{24}$' } }],
+      patch: { tags: ['Checklists'], summary: 'Change or tick off an item (viewers may tick items assigned to them)', requestBody: body(updateItem, { checked: true }), responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('Item not found') } },
+      delete: { tags: ['Checklists'], summary: 'Delete an item', responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('Item not found') } },
+    },
+    '/api/checklists/{id}/reset': {
+      parameters: [idParameter],
+      post: { tags: ['Checklists'], summary: 'Untick every item, e.g. to pack for the way home', responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
+    },
     '/api/places/search': {
-      get: { tags: ['Places'], summary: 'Search places to pin on plan items and diary entries (Photon / OpenStreetMap, cached)', parameters: [
+      get: { tags: ['Cities'], summary: 'Search cities and towns (Photon / OpenStreetMap, cached for a day), like the app', parameters: [
+        { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 2, maxLength: 100 }, example: 'Mostar' },
+        { name: 'country', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{2}$' }, example: 'BA' },
+        { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lon: rank places near this point first (e.g. the capital)' },
+        { name: 'lon', in: 'query', schema: { type: 'number' } },
+      ], responses: { 200: ok('Up to 10 [{ place_id, name, country_code, region, latitude, longitude }]'), 400: errors[400], 401: errors[401], 503: errorResponse('City search unavailable') } },
+    },
+    '/api/explore/featured': {
+      get: { tags: ['Explore'], summary: '20 featured destinations in 5 themes, with Wikipedia photo and text (one batched request, cached 7 days)', responses: { 200: ok('{ themes[], destinations[], sources }'), 401: errors[401], 502: errorResponse('Wikipedia not reachable') } },
+    },
+    '/api/explore/countries/{code}': {
+      parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string', pattern: '^[A-Z]{2}$' }, example: 'BA' }],
+      get: { tags: ['Explore'], summary: 'Capital, population, languages, currencies (Wikidata), about (Wikipedia), weather in the capital (Open-Meteo), next holidays (Nager.Date)', responses: { 200: ok('Country facts'), 400: errors[400], 401: errors[401], 404: errorResponse('Country not found') } },
+    },
+    '/api/explore/places/{title}': {
+      parameters: [{ name: 'title', in: 'path', required: true, schema: { type: 'string' }, example: 'Kyoto' }],
+      get: { tags: ['Explore'], summary: 'A place: Wikipedia summary and the weather there', responses: { 200: ok('Place'), 401: errors[401], 404: errorResponse('Nothing found about this place') } },
+    },
+    '/api/explore/holidays': {
+      get: { tags: ['Explore'], summary: 'Upcoming public holidays in up to 10 countries, soonest first', parameters: [
+        { name: 'countries', in: 'query', required: true, schema: { type: 'string' }, example: 'IT,JP' },
+        { name: 'days', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 365, default: 90 } },
+      ], responses: { 200: ok('[{ date, name, local_name, country_code }]'), 400: errors[400], 401: errors[401] } },
+    },
+    '/api/cities': {
+      get: { tags: ['Cities'], summary: 'My cities, A–Z (optionally ?country=BA)', parameters: [{ name: 'country', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{2}$' } }], responses: { 200: ok('Array of cities'), ...errors } },
+      post: { tags: ['Cities'], summary: 'Add a city from the city search', requestBody: body(createCity, { place_id: 'R1855364', name: 'Mostar', country_code: 'BA', region: 'Federation of Bosnia and Herzegovina', latitude: 43.34, longitude: 17.81, status: 'visited' }), responses: { 201: ok('City'), ...errors, 409: errorResponse('This city is already on your list.') } },
+    },
+    '/api/cities/{id}': {
+      parameters: [idParameter],
+      patch: { tags: ['Cities'], summary: 'Change status or visit date (moving to the wishlist clears visited_at)', requestBody: body(updateCity, { status: 'wishlist' }), responses: { 200: ok('City'), ...errors, 404: errorResponse('City not found') } },
+      delete: { tags: ['Cities'], summary: 'Remove a city', responses: { 204: { description: 'Removed' }, ...errors, 404: errorResponse('City not found') } },
+    },
+    '/api/places/lookup': {
+      get: { tags: ['Places'], summary: 'Search any place to pin on plan items and diary entries (Photon / OpenStreetMap, cached)', parameters: [
         { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 2, maxLength: 200 }, example: 'Hotel Alfama Lisbon' },
         { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lng: rank results near this point first' },
         { name: 'lng', in: 'query', schema: { type: 'number' } },
         { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 6 } },
       ], responses: { 200: ok('[{ name, address, lat, lng, country_code, provider_id, kind }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 30 searches a minute'), 503: errorResponse('Place search unavailable') } },
+    },
+    '/api/storage/{bucket}': {
+      parameters: [{ name: 'bucket', in: 'path', required: true, schema: { type: 'string', enum: ['avatars', 'trip-photos'] } },
+        { name: 'trip_id', in: 'query', schema: { type: 'string' }, description: 'Required for trip-photos: a trip you are in' }],
+      post: { tags: ['Storage'], summary: 'Upload a photo to your own folder (body: the image; JPEG, PNG or WebP, at most 5 MB)',
+        requestBody: { required: true, content: { 'image/jpeg': { schema: { type: 'string', format: 'binary' } }, 'image/png': { schema: { type: 'string', format: 'binary' } }, 'image/webp': { schema: { type: 'string', format: 'binary' } } } },
+        responses: { 201: ok('{ path: "<your user id>/<file>" } for PATCH /api/profile avatar_path'), 400: errors[400], 401: errors[401], 413: errorResponse('Too large'), 415: errorResponse('Not a JPEG, PNG or WebP image') } },
+    },
+    '/api/storage/{bucket}/{owner}/{file}': {
+      parameters: [
+        { name: 'bucket', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'owner', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'file', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'expires', in: 'query', required: true, schema: { type: 'integer' } },
+        { name: 'signature', in: 'query', required: true, schema: { type: 'string' } },
+      ],
+      get: { tags: ['Storage'], summary: 'Read a file through a signed link from the API (e.g. avatar_url); no token needed', security: [], responses: { 200: { description: 'The file' }, 403: errorResponse('Invalid or expired link'), 404: errorResponse('File not found') } },
+      delete: { tags: ['Storage'], summary: 'Delete your own file (not while it is your profile photo)', responses: { 204: { description: 'Deleted' }, 401: errors[401], 404: errorResponse('File not found') } },
+    },
+    '/api/storage/trip-photos/{trip}/{user}/{file}': {
+      parameters: [
+        { name: 'trip', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'user', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'file', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      get: { tags: ['Storage'], summary: 'Read a trip photo through a signed link (cover_url, photo url); no token needed', security: [], responses: { 200: { description: 'The file' }, 403: errorResponse('Invalid or expired link'), 404: errorResponse('File not found') } },
+      delete: { tags: ['Storage'], summary: 'The uploader deletes their own unused file', responses: { 204: { description: 'Deleted' }, 401: errors[401], 404: errorResponse('File not found'), 409: errorResponse('Still used as a cover or diary photo') } },
+    },
+    '/api/diary-entries/{id}/photos': {
+      parameters: [idParameter],
+      get: { tags: ['Diary'], summary: 'Photos of an entry, each with a signed url (anyone who can read the entry)', responses: { 200: ok('[{ id, storage_path, url, sort_order }]'), ...errors, 404: errorResponse('Entry not found') } },
+      post: { tags: ['Diary'], summary: 'Add an uploaded photo to your entry (at most 10)', requestBody: body(z.strictObject({ storage_path: z.string().min(1).max(300) }), { storage_path: '<trip id>/<your id>/<file>.jpg' }), responses: { 201: ok('Photo'), ...errors, 403: errorResponse('Only the author'), 404: errorResponse('Entry not found') } },
+    },
+    '/api/diary-entries/{id}/photos/{photoId}': {
+      parameters: [idParameter, { name: 'photoId', in: 'path', required: true, schema: { type: 'string' } }],
+      delete: { tags: ['Diary'], summary: 'Remove a photo from your entry (its file is deleted too)', responses: { 204: { description: 'Removed' }, ...errors, 403: errorResponse('Only the author'), 404: errorResponse('Photo not found') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },

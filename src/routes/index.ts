@@ -4,15 +4,20 @@ import * as balance from '../controllers/balance.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
 import type { AuthConfig } from '../types/api.js';
 import activityRoutes from './activity.routes.js';
+import cityRoutes from './city.routes.js';
+import checklistRoutes from './checklist.routes.js';
+import * as checklist from '../controllers/checklist.controller.js';
 import { authRoutes } from './auth.routes.js';
 import countryRoutes from './country.routes.js';
 import diaryRoutes from './diary.routes.js';
 import expenseRoutes from './expense.routes.js';
+import exploreRoutes from './explore.routes.js';
 import inviteRoutes from './invite.routes.js';
 import locationRoutes from './location.routes.js';
 import placeRoutes from './place.routes.js';
 import profileRoutes from './profile.routes.js';
 import { publicRoutes } from './public.routes.js';
+import { storageRoutes } from './storage.routes.js';
 import tripRoutes from './trip.routes.js';
 
 /** Connects all /api routes. Everything after requireAuth needs a valid token. */
@@ -22,6 +27,7 @@ export function apiRoutes(config: AuthConfig) {
 
   router.use('/auth', authRoutes(config, authenticate));
   router.use('/public', publicRoutes()); // share links: no sign-in
+  router.use('/storage', storageRoutes(authenticate)); // files: signed links to read, sign-in to upload
 
   router.use(authenticate);
   const account = createAuthController(config);
@@ -34,7 +40,11 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/countries', countryRoutes);
   router.use('/locations', locationRoutes);
   router.use('/places', placeRoutes);
+  router.use('/cities', cityRoutes);
+  router.use('/explore', exploreRoutes);
   router.use('/invites', inviteRoutes);
+  router.use('/checklists', checklistRoutes);
+  router.get('/checklist-templates', checklist.templates);
   router.get('/currencies/rate', balance.rate);
   router.use('/profile', profileRoutes);
   return router;

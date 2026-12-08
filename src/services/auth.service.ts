@@ -1,9 +1,12 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
-import { Activity, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
+import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
 import type { AuthConfig, AuthContext } from '../types/api.js';
 import { ApiError } from '../utils/api-error.js';
+import { forgetUser } from './checklist.service.js';
+import { deletePhotosOf } from './photo.service.js';
+import { deleteFolder, deleteTripFiles } from './storage.service.js';
 import type { Credentials } from '../validators/auth.validator.js';
 
 const BCRYPT_ROUNDS = 12;
@@ -93,13 +96,17 @@ export async function changePassword(userId: string, currentPassword: string, ne
  */
 export async function deleteAccount(userId: string, password: string) {
   await requirePassword(userId, password);
-  const ownedTrips = { trip_id: { $in: await Trip.find({ user_id: userId }).distinct('_id') } };
+  const ownedTripIds = await Trip.find({ user_id: userId }).distinct('_id');
+  const ownedTrips = { trip_id: { $in: ownedTripIds } };
+  // Photos: everything in my trips, and my own diary photos in other people's trips.
+  await deletePhotosOf(await DiaryEntry.find({ $or: [ownedTrips, { user_id: userId }] }).distinct('_id'));
+  await Promise.all([...ownedTripIds.map((id) => deleteTripFiles(String(id))), deleteFolder('trip-photos', userId)]);
   const owned = { user_id: userId };
   await Promise.all([
     Activity.deleteMany(ownedTrips), Expense.deleteMany(ownedTrips), DiaryEntry.deleteMany(ownedTrips),
-    TripMember.deleteMany(ownedTrips), TripInvite.deleteMany(ownedTrips), ShareLink.deleteMany(ownedTrips),
+    TripMember.deleteMany(ownedTrips), TripInvite.deleteMany(ownedTrips), ShareLink.deleteMany(ownedTrips), Checklist.deleteMany(ownedTrips),
     Trip.deleteMany(owned), DiaryEntry.deleteMany(owned), TripMember.deleteMany(owned),
-    Country.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }),
+    Country.deleteMany(owned), City.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }), forgetUser(userId), deleteFolder('avatars', userId),
   ]);
   await User.deleteOne({ _id: userId });
 }

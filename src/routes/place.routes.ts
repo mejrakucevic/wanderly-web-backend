@@ -14,5 +14,6 @@ const limiter = rateLimit({
 });
 
 const router = Router();
-router.get('/search', limiter, place.search);
+router.get('/search', limiter, place.search); // cities and towns (same as the app)
+router.get('/lookup', limiter, place.lookup); // any place, for plan items and diary entries
 export default router;
