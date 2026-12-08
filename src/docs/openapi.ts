@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
+import { createCity, updateCity } from '../validators/city.validator.js';
 import { addItems, createChecklist, updateChecklist, updateItem } from '../validators/checklist.validator.js';
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
 import { createLocation, updateLocation } from '../validators/location.validator.js';
@@ -81,7 +82,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -204,7 +205,24 @@ export const openApiDocument = {
       post: { tags: ['Checklists'], summary: 'Untick every item, e.g. to pack for the way home', responses: { 200: ok('List'), ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('List not found') } },
     },
     '/api/places/search': {
-      get: { tags: ['Places'], summary: 'Search places to pin on plan items and diary entries (Photon / OpenStreetMap, cached)', parameters: [
+      get: { tags: ['Cities'], summary: 'Search cities and towns (Photon / OpenStreetMap, cached for a day), like the app', parameters: [
+        { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 2, maxLength: 100 }, example: 'Mostar' },
+        { name: 'country', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{2}$' }, example: 'BA' },
+        { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lon: rank places near this point first (e.g. the capital)' },
+        { name: 'lon', in: 'query', schema: { type: 'number' } },
+      ], responses: { 200: ok('Up to 10 [{ place_id, name, country_code, region, latitude, longitude }]'), 400: errors[400], 401: errors[401], 503: errorResponse('City search unavailable') } },
+    },
+    '/api/cities': {
+      get: { tags: ['Cities'], summary: 'My cities, A–Z (optionally ?country=BA)', parameters: [{ name: 'country', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{2}$' } }], responses: { 200: ok('Array of cities'), ...errors } },
+      post: { tags: ['Cities'], summary: 'Add a city from the city search', requestBody: body(createCity, { place_id: 'R1855364', name: 'Mostar', country_code: 'BA', region: 'Federation of Bosnia and Herzegovina', latitude: 43.34, longitude: 17.81, status: 'visited' }), responses: { 201: ok('City'), ...errors, 409: errorResponse('This city is already on your list.') } },
+    },
+    '/api/cities/{id}': {
+      parameters: [idParameter],
+      patch: { tags: ['Cities'], summary: 'Change status or visit date (moving to the wishlist clears visited_at)', requestBody: body(updateCity, { status: 'wishlist' }), responses: { 200: ok('City'), ...errors, 404: errorResponse('City not found') } },
+      delete: { tags: ['Cities'], summary: 'Remove a city', responses: { 204: { description: 'Removed' }, ...errors, 404: errorResponse('City not found') } },
+    },
+    '/api/places/lookup': {
+      get: { tags: ['Places'], summary: 'Search any place to pin on plan items and diary entries (Photon / OpenStreetMap, cached)', parameters: [
         { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 2, maxLength: 200 }, example: 'Hotel Alfama Lisbon' },
         { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lng: rank results near this point first' },
         { name: 'lng', in: 'query', schema: { type: 'number' } },

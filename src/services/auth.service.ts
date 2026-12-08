@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
-import { Activity, Checklist, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
+import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
 import type { AuthConfig, AuthContext } from '../types/api.js';
 import { ApiError } from '../utils/api-error.js';
 import { forgetUser } from './checklist.service.js';
@@ -101,7 +101,7 @@ export async function deleteAccount(userId: string, password: string) {
     Activity.deleteMany(ownedTrips), Expense.deleteMany(ownedTrips), DiaryEntry.deleteMany(ownedTrips),
     TripMember.deleteMany(ownedTrips), TripInvite.deleteMany(ownedTrips), ShareLink.deleteMany(ownedTrips), Checklist.deleteMany(ownedTrips),
     Trip.deleteMany(owned), DiaryEntry.deleteMany(owned), TripMember.deleteMany(owned),
-    Country.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }), forgetUser(userId), deleteFolder('avatars', userId),
+    Country.deleteMany(owned), City.deleteMany(owned), Location.deleteMany(owned), Profile.deleteOne({ _id: userId }), forgetUser(userId), deleteFolder('avatars', userId),
   ]);
   await User.deleteOne({ _id: userId });
 }

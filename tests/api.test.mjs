@@ -6,8 +6,8 @@ import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
 import { setRateProvider } from '../dist/services/fx.service.js';
-import { fromPhoton, setGeoProvider } from '../dist/services/geo.service.js';
-import { Activity, Checklist, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
+import { citiesFromPhoton, fromPhoton, setCityProvider, setGeoProvider } from '../dist/services/geo.service.js';
+import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
 const MONGODB_URI = process.env.MONGODB_TEST_URI ?? `mongodb://127.0.0.1:27017/wanderly_test_${process.pid}`;
@@ -56,7 +56,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 69); // 68 API routes + /health
+      assert.equal(operations.length, 74); // 73 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -295,6 +295,58 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       const third = await upload(png);
       await patch('/api/profile', { avatar_path: third.data.path }); // removed with the account below
       globalThis.aliceAvatarPath = third.data.path;
+    });
+    await t.test('cities: search like the app, own list only, one row per place, wishlist has no date', async () => {
+      const feature = (osm_type, osm_id, name, countrycode, [lon, lat], extra = {}) => ({ properties: { osm_type, osm_id, name, countrycode, ...extra }, geometry: { coordinates: [lon, lat] } });
+      const mostar = feature('R', 1855364, 'Mostar', 'ba', [17.81, 43.34], { state: 'Federation of Bosnia and Herzegovina' });
+      const photon = [
+        mostar, mostar, // the same place twice
+        feature('N', 99, 'Mostar Street', 'US', [-80, 40]), // another country
+        feature('X', 1, 'Odd', 'BA', [18, 44]), // not an OpenStreetMap ID
+        feature('N', 2, 'Trebinje', 'BA', [18.34, 42.71], { county: 'Herzegovina' }),
+      ];
+      assert.deepEqual(citiesFromPhoton(photon, 'BA'), [
+        { place_id: 'R1855364', name: 'Mostar', country_code: 'BA', region: 'Federation of Bosnia and Herzegovina', latitude: 43.34, longitude: 17.81 },
+        { place_id: 'N2', name: 'Trebinje', country_code: 'BA', region: 'Herzegovina', latitude: 42.71, longitude: 18.34 },
+      ]);
+
+      const asked = [];
+      setCityProvider(async (params) => { asked.push(params.toString()); return params.get('q') === 'down' ? Promise.reject(new Error('down')) : { features: photon }; });
+      const found = await request('/api/places/search?q=Mostar&country=BA&lat=43.86&lon=18.41');
+      assert.equal(found.status, 200);
+      assert.deepEqual(found.data.map((c) => c.place_id), ['R1855364', 'N2']);
+      // Only the text, the city/town filter and the ranking point are sent.
+      assert.equal(asked[0], 'q=Mostar&limit=20&lang=en&osm_tag=place%3Acity&osm_tag=place%3Atown&lat=43.86&lon=18.41');
+      assert.equal((await request('/api/places/search?q=Mostar&country=BA&lat=43.86&lon=18.41')).data.length, 2);
+      assert.equal(asked.length, 1); // cached
+      assert.equal((await request('/api/places/search?q=down')).status, 503);
+      assert.equal((await request('/api/places/search?q=M')).status, 400);
+      assert.equal((await request('/api/places/search?q=Mostar&country=bosnia')).status, 400);
+      setCityProvider(null);
+
+      // My cities: add, duplicate, change, list by country, remove.
+      const city = { ...found.data[0], status: 'visited', visited_at: '2026-07-01' };
+      const added = await post('/api/cities', city);
+      assert.equal(added.status, 201);
+      assert.deepEqual([added.data.place_id, added.data.status, added.data.visited_at], ['R1855364', 'visited', '2026-07-01']);
+      const duplicate = await post('/api/cities', city);
+      assert.deepEqual([duplicate.status, duplicate.data.error], [409, 'This city is already on your list.']);
+      assert.equal((await post('/api/cities', { ...city, place_id: '1855364' })).status, 400);
+      assert.equal((await post('/api/cities', { ...city, place_id: 'N5', user_id: bob.id })).status, 400);
+      const wish = await post('/api/cities', { ...found.data[1], status: 'wishlist', visited_at: '2026-07-02' });
+      assert.equal(wish.data.visited_at, null); // a wishlist city has no visit date
+      const moved = await patch(`/api/cities/${added.data.id}`, { status: 'wishlist' });
+      assert.deepEqual([moved.data.status, moved.data.visited_at], ['wishlist', null]);
+      assert.equal((await patch(`/api/cities/${added.data.id}`, {})).status, 400);
+
+      // Bob's cities stay his.
+      const bobCity = await City.create({ user_id: bob._id, place_id: 'R1855364', name: 'Mostar', country_code: 'BA', latitude: 43.34, longitude: 17.81 });
+      assert.deepEqual((await request('/api/cities?country=BA')).data.map((c) => c.name), ['Mostar', 'Trebinje']);
+      assert.equal((await request('/api/cities?country=PT')).data.length, 0);
+      assert.equal((await patch(`/api/cities/${bobCity.id}`, { status: 'wishlist' })).status, 404);
+      assert.equal((await del(`/api/cities/${bobCity.id}`)).status, 404);
+      assert.equal((await del(`/api/cities/${wish.data.id}`)).status, 204);
+      assert.equal((await request('/api/cities')).data.length, 1); // Mostar stays, removed with the account
     });
     await t.test('locations: owner-only CRUD, coordinates validated, delete unlinks diary entries', async () => {
       const place = { name: 'Belém Tower', city: 'Lisbon', country_code: 'PT', latitude: 38.69, longitude: -9.21 };
@@ -618,7 +670,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
         if (q === 'broken') throw new Error('down');
         return [{ name: q, address: null, lat: lat ?? 38.7, lng: -9.1, country_code: 'PT', provider_id: `osm:N${calls}`, kind: 'city' }];
       });
-      const search = (query) => request(`/api/places/search?${query}`);
+      const search = (query) => request(`/api/places/lookup?${query}`);
       const first = await search('q=Alfama');
       assert.equal(first.status, 200);
       assert.equal(first.data[0].name, 'Alfama');
@@ -630,7 +682,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await search('q=Alfama&lat=38.7')).status, 400);
       assert.equal((await search('q=Alfama&lat=95&lng=0')).status, 400);
       assert.equal((await search('q=broken')).status, 503);
-      assert.equal((await request('/api/places/search?q=Alfama', { as: null })).status, 401);
+      assert.equal((await request('/api/places/lookup?q=Alfama', { as: null })).status, 401);
       setGeoProvider(null);
 
       // Pins: stored on the record, validated, removable.
@@ -747,7 +799,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'wrong' } })).status, 401);
       assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'brand-new-password' } })).status, 204);
       assert.equal((await request('/api/me')).status, 401);
-      for (const model of [Trip, Activity, Expense, DiaryEntry, Country, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
+      for (const model of [Trip, Activity, Expense, DiaryEntry, Country, City, Location]) assert.equal(await model.countDocuments({ user_id: aliceId }), 0, model.modelName);
       assert.equal(await Profile.countDocuments({ _id: aliceId }), 0);
       const { fileExists } = await import('../dist/services/storage.service.js');
       assert.equal(await fileExists('avatars', globalThis.aliceAvatarPath), false); // photos go with the account

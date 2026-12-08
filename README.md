@@ -116,7 +116,12 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | PATCH | `/api/trips/:id/share-links/:linkId` | Change `label`, `show_plan`, `show_diary` (owner only) |
 | DELETE | `/api/trips/:id/share-links/:linkId` | Revoke a share link (owner only) |
 | GET | `/api/public/trips/:token` | **No sign-in.** Public view of a shared trip: `{ trip, plan, diary }` |
-| GET | `/api/places/search?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search places to pin on plan items and diary entries (30 searches a minute per user) |
+| GET | `/api/places/lookup?q=Hotel%20Alfama&lat=&lng=&limit=6` | Search any place to pin on plan items and diary entries (30 searches a minute per user) |
+| GET | `/api/places/search?q=Mostar&country=BA&lat=&lon=` | Search cities and towns, like the app: up to 10 `{ place_id, name, country_code, region, latitude, longitude }` |
+| GET | `/api/cities?country=BA` | My cities, A–Z |
+| POST | `/api/cities` | Add a city from the search: `{ place_id, name, country_code, region?, latitude, longitude, status?, visited_at? }`; 409 if already listed |
+| PATCH | `/api/cities/:id` | Change `status` or `visited_at` (moving to the wishlist clears the date) |
+| DELETE | `/api/cities/:id` | Remove a city |
 | GET | `/api/checklist-templates` | Ready-made lists to start from |
 | POST | `/api/storage/avatars` | Upload a profile photo: the body is the image (JPEG, PNG or WebP, at most 5 MB); returns `{ path }` |
 | GET | `/api/storage/:bucket/:owner/:file?expires=&signature=` | **No token.** Read a file through a signed link from the API, e.g. `avatar_url` |
@@ -176,12 +181,26 @@ The owner can create read-only links for people without an account, e.g. family.
 - **Protection:** the public route is limited to 60 requests per minute per IP. Responses send `Cache-Control: no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
 - **Views:** the owner sees how often each link was opened (`view_count`, `last_viewed_at`).
 
+### Cities
+
+The same as the app's cities (backend commit `961cf38` there):
+
+- **Collection:** `user_cities` stores `place_id` (the OpenStreetMap ID, `^[NWR][0-9]{1,15}$`, e.g. `R2567380`), `name`, `country_code`, `region`, `latitude`, `longitude`, `status` (`visited` / `wishlist`) and `visited_at`.
+  - A unique index on user + `place_id` lists each city once; a duplicate gets 409 "This city is already on your list."
+  - Everyone sees only their own cities, and a wishlist city has no visit date.
+- **Search:** `GET /api/places/search` asks Photon for cities and towns only (`osm_tag=place:city` and `place:town`).
+  - It keeps only results in `country`, ranked near `lat`/`lon` (the site sends the country's capital), and returns at most 10.
+  - Results are cached for a day, and each request times out after 8 s.
+  - Only the search text and that point leave the server, with User-Agent `Wanderly/0.1 (student travel app)`.
+- **Two place searches:** `/api/places/search` keeps the app's path for cities. The website's older search for any place (hotels, museums, for plan items) is now `/api/places/lookup`. Both use the same Photon client and cache.
+- **Countries:** adding a visited city also marks its country as visited; the site does that, like the app.
+
 ### Places and the map
 
 Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, country_code?, provider_id? }`. Send `place: null` to remove it.
 
 - **Stored on the record:** the place is saved on the plan item or diary entry itself, so everyone in the trip sees the same pin. Saved `locations` are different: they belong to one user.
-- **Search:** `GET /api/places/search` looks places up with [Photon](https://photon.komoot.io). Photon is free, needs no API key and uses OpenStreetMap data.
+- **Search:** `GET /api/places/lookup` looks places up with [Photon](https://photon.komoot.io). Photon is free, needs no API key and uses OpenStreetMap data.
   - Each result has `name`, `address`, `lat`, `lng`, `country_code`, `provider_id` and `kind` (e.g. hotel, museum).
   - With `lat` and `lng`, results near that point come first. The site sends the middle of the trip's other pins.
 - **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches. If Photon is down, the search returns 503, and items can still be saved without a place.
@@ -228,6 +247,7 @@ A trip can have packing lists and to-do lists (`kind`: `packing` or `todo`). Eac
 | `trip_invites` | `TripInvite` | Invite links: SHA-256 `token_hash`, `role`, `max_uses`/`uses`; TTL index on `expires_at` |
 | `trip_share_links` | `ShareLink` | Public read-only links: SHA-256 `token_hash`, `show_plan`/`show_diary`, view counter; optional TTL on `expires_at` |
 | `exchange_rates` | `ExchangeRate` | Cached rates per pair and day (unique `base`+`quote`+`date`); today's rates expire after 6 h |
+| `user_cities` | `City` | My visited and wishlist cities; unique per user + `place_id` |
 | `checklists` | `Checklist` | Packing and to-do lists of a trip, with their items inside (`items[]`); `personal` lists are only for their creator |
 | `geocode_cache` | `GeocodeCache` | Place search results per normalised query; TTL removes them after 7 days |
 | `locations` | `Location` | Saved places (`/api/locations`); plan items and diary entries may link to an owned location |
