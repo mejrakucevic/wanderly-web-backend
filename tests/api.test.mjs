@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { createApp } from '../dist/app.js';
 import { connectDatabase, disconnectDatabase } from '../dist/config/database.js';
 import { setRateProvider } from '../dist/services/fx.service.js';
+import { clearExternalCache, setExternalFetch } from '../dist/utils/external-fetch.js';
 import { citiesFromPhoton, fromPhoton, setCityProvider, setGeoProvider } from '../dist/services/geo.service.js';
 import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
@@ -56,7 +57,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 74); // 73 API routes + /health
+      assert.equal(operations.length, 78); // 77 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -347,6 +348,85 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await del(`/api/cities/${bobCity.id}`)).status, 404);
       assert.equal((await del(`/api/cities/${wish.data.id}`)).status, 204);
       assert.equal((await request('/api/cities')).data.length, 1); // Mostar stays, removed with the account
+    });
+    await t.test('explore: real country facts, places, holidays and featured destinations (same as the app)', async () => {
+      const asked = [];
+      const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+      let wikipediaCalls = 0;
+      clearExternalCache();
+      setExternalFetch(async (input) => {
+        const url = String(input);
+        asked.push(url);
+        if (url.startsWith('https://query.wikidata.org/sparql')) {
+          if (!decodeURIComponent(url).includes('"BA"')) return json({ results: { bindings: [] } });
+          return json({ results: { bindings: [
+            { countryLabel: { value: 'Bosnia and Herzegovina' }, capitalLabel: { value: 'Sarajevo' }, population: { value: '3816459' }, coord: { value: 'Point(18.41 43.86)' }, languages: { value: 'Bosnian|Croatian' }, currencies: { value: 'BAM' }, article: { value: 'https://en.wikipedia.org/wiki/Bosnia_and_Herzegovina' } },
+            { countryLabel: { value: 'Bosnia and Herzegovina' }, capitalLabel: { value: 'Sarajevo' }, population: { value: '3500000' }, languages: { value: 'Serbian' }, currencies: { value: 'BAM' } },
+          ] } });
+        }
+        if (url.includes('/rest_v1/page/summary/')) {
+          if (url.endsWith('/Nowhere_place')) return json({ title: 'Not found' }, 404);
+          return json({ title: decodeURIComponent(url.split('/summary/')[1]).replace(/_/g, ' '), description: 'A place', extract: 'About it.', thumbnail: { source: 'https://upload.wikimedia.org/t.jpg' }, coordinates: { lat: 35, lon: 135.7 }, content_urls: { mobile: { page: 'https://en.m.wikipedia.org/wiki/X' } } });
+        }
+        if (url.startsWith('https://en.wikipedia.org/w/api.php')) {
+          wikipediaCalls += 1;
+          // The first answer is "too many requests": the server waits a second and asks once more.
+          if (wikipediaCalls === 1) return json({}, 429);
+          const titles = new URL(url).searchParams.get('titles').split('|');
+          return json({ query: {
+            normalized: [{ from: 'Queenstown, New Zealand', to: 'Queenstown, NZ' }],
+            redirects: [{ from: 'Queenstown, NZ', to: 'Queenstown' }],
+            pages: titles.map((title) => ({ title: title === 'Queenstown, New Zealand' ? 'Queenstown' : title, description: 'Nice', extract: 'Lovely.', thumbnail: { source: 'https://upload.wikimedia.org/x.jpg' }, fullurl: 'https://en.wikipedia.org/wiki/X' })),
+          } });
+        }
+        if (url.startsWith('https://date.nager.at/')) {
+          const code = url.split('/').pop();
+          return json([{ date: new Date(Date.now() + 86400000).toISOString().slice(0, 10), name: `${code} Day`, localName: `${code} dan` }, { date: '2099-01-01', name: 'Far away', localName: 'Daleko' }]);
+        }
+        if (url.startsWith('https://api.open-meteo.com/')) return json({ current: { temperature_2m: 3.6, weather_code: 3, time: '2026-12-07T21:00' }, timezone: 'Europe/Sarajevo' });
+        throw new Error(`Unexpected request ${url}`);
+      });
+
+      const country = await request('/api/explore/countries/BA');
+      assert.equal(country.status, 200);
+      assert.equal(country.data.capital, 'Sarajevo');
+      assert.equal(country.data.population, 3816459); // the larger of two population statements
+      assert.deepEqual(country.data.languages.sort(), ['Bosnian', 'Croatian', 'Serbian']);
+      assert.deepEqual(country.data.currencies, ['BAM']);
+      assert.deepEqual(country.data.capital_coordinates, { latitude: 43.86, longitude: 18.41 });
+      assert.deepEqual([country.data.weather.temperature_c, country.data.weather.text, country.data.weather.emoji], [4, 'Overcast', '☁️']);
+      assert.equal(country.data.about.title, 'Bosnia and Herzegovina');
+      assert.equal(country.data.holidays[0].name, 'BA Day');
+      assert.deepEqual(country.data.sources, ['Wikidata', 'Wikipedia', 'Nager.Date', 'Open-Meteo']);
+      assert.equal((await request('/api/explore/countries/XX')).status, 404);
+      assert.equal((await request('/api/explore/countries/bosnia')).status, 400);
+      assert.equal((await request('/api/explore/countries/BA', { as: null })).status, 401);
+
+      const place = await request('/api/explore/places/Kyoto');
+      assert.equal(place.status, 200);
+      assert.equal(place.data.image, 'https://upload.wikimedia.org/t.jpg');
+      assert.equal(place.data.weather.emoji, '☁️');
+      assert.equal((await request('/api/explore/places/Nowhere%20place')).status, 404);
+
+      const holidays = await request('/api/explore/holidays?countries=it,JP&days=30');
+      assert.deepEqual(holidays.data.map((h) => h.country_code), ['IT', 'JP']); // "Far away" is outside 30 days
+      assert.equal((await request('/api/explore/holidays?countries=')).status, 400);
+      assert.equal((await request('/api/explore/holidays?countries=AT,BE,CH,DE,ES,FR,GR,HR,IT,NL,PT')).status, 400); // at most 10
+
+      const featured = await request('/api/explore/featured');
+      assert.equal(featured.status, 200);
+      assert.equal(featured.data.destinations.length, 20); // one batched request, with the 429 retried once
+      assert.equal(asked.filter((url) => url.startsWith('https://en.wikipedia.org/w/api.php')).length, 2);
+      assert.equal(featured.data.destinations.find((d) => d.country_code === 'NZ').name, 'Queenstown'); // normalized + redirected title
+      assert.deepEqual(featured.data.themes.map((theme) => theme.id), ['nature', 'adventure', 'beach', 'culture', 'city']);
+      assert.equal((await request('/api/explore/featured')).data.destinations.length, 20);
+      assert.equal(asked.filter((url) => url.startsWith('https://en.wikipedia.org/w/api.php')).length, 2); // cached
+
+      // Only country codes and place names go out: never tokens, emails or user IDs.
+      const aliceId = (await request('/api/me')).data.id;
+      assert.ok(asked.every((url) => !url.includes(aliceId) && !url.includes('example.com') && !url.includes(token)));
+      setExternalFetch((...args) => fetch(...args));
+      clearExternalCache();
     });
     await t.test('locations: owner-only CRUD, coordinates validated, delete unlinks diary entries', async () => {
       const place = { name: 'Belém Tower', city: 'Lisbon', country_code: 'PT', latitude: 38.69, longitude: -9.21 };

@@ -11,6 +11,7 @@ import { authRoutes } from './auth.routes.js';
 import countryRoutes from './country.routes.js';
 import diaryRoutes from './diary.routes.js';
 import expenseRoutes from './expense.routes.js';
+import exploreRoutes from './explore.routes.js';
 import inviteRoutes from './invite.routes.js';
 import locationRoutes from './location.routes.js';
 import placeRoutes from './place.routes.js';
@@ -40,6 +41,7 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/locations', locationRoutes);
   router.use('/places', placeRoutes);
   router.use('/cities', cityRoutes);
+  router.use('/explore', exploreRoutes);
   router.use('/invites', inviteRoutes);
   router.use('/checklists', checklistRoutes);
   router.get('/checklist-templates', checklist.templates);

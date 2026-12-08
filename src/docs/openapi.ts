@@ -82,7 +82,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -211,6 +211,23 @@ export const openApiDocument = {
         { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lon: rank places near this point first (e.g. the capital)' },
         { name: 'lon', in: 'query', schema: { type: 'number' } },
       ], responses: { 200: ok('Up to 10 [{ place_id, name, country_code, region, latitude, longitude }]'), 400: errors[400], 401: errors[401], 503: errorResponse('City search unavailable') } },
+    },
+    '/api/explore/featured': {
+      get: { tags: ['Explore'], summary: '20 featured destinations in 5 themes, with Wikipedia photo and text (one batched request, cached 7 days)', responses: { 200: ok('{ themes[], destinations[], sources }'), 401: errors[401], 502: errorResponse('Wikipedia not reachable') } },
+    },
+    '/api/explore/countries/{code}': {
+      parameters: [{ name: 'code', in: 'path', required: true, schema: { type: 'string', pattern: '^[A-Z]{2}$' }, example: 'BA' }],
+      get: { tags: ['Explore'], summary: 'Capital, population, languages, currencies (Wikidata), about (Wikipedia), weather in the capital (Open-Meteo), next holidays (Nager.Date)', responses: { 200: ok('Country facts'), 400: errors[400], 401: errors[401], 404: errorResponse('Country not found') } },
+    },
+    '/api/explore/places/{title}': {
+      parameters: [{ name: 'title', in: 'path', required: true, schema: { type: 'string' }, example: 'Kyoto' }],
+      get: { tags: ['Explore'], summary: 'A place: Wikipedia summary and the weather there', responses: { 200: ok('Place'), 401: errors[401], 404: errorResponse('Nothing found about this place') } },
+    },
+    '/api/explore/holidays': {
+      get: { tags: ['Explore'], summary: 'Upcoming public holidays in up to 10 countries, soonest first', parameters: [
+        { name: 'countries', in: 'query', required: true, schema: { type: 'string' }, example: 'IT,JP' },
+        { name: 'days', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 365, default: 90 } },
+      ], responses: { 200: ok('[{ date, name, local_name, country_code }]'), 400: errors[400], 401: errors[401] } },
     },
     '/api/cities': {
       get: { tags: ['Cities'], summary: 'My cities, A–Z (optionally ?country=BA)', parameters: [{ name: 'country', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{2}$' } }], responses: { 200: ok('Array of cities'), ...errors } },
