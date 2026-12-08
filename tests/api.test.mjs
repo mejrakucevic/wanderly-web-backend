@@ -57,7 +57,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 85); // 84 API routes + /health
+      assert.equal(operations.length, 88); // 87 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -475,6 +475,82 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.ok(asked.every((url) => !url.includes(aliceId) && !url.includes('example.com')));
       setExternalFetch((...args) => fetch(...args));
       clearExternalCache();
+    });
+    await t.test('feed and people: only entries posted on purpose, with name and photo, never emails or trips', async () => {
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `f-${user.id}`, expiresIn: '1h' });
+      const [ana, ben] = await Promise.all(['feed-ana', 'feed-ben'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const asAna = tokenFor(ana), asBen = tokenFor(ben);
+      const as = (who, path, method = 'GET', body) => request(path, { as: who, method, body });
+      await as(asAna, '/api/profile', 'PATCH', { full_name: 'Ana Putnica', username: 'ana_trips', bio: 'Slow travel.' });
+      const anaTrip = (await as(asAna, '/api/trips', 'POST', { title: 'Secret trip name', destination: 'Herceg Novi', start_date: '2027-05-01', end_date: '2027-05-05' })).data;
+      const benTrip = (await as(asBen, '/api/trips', 'POST', { title: 'Ben trip', destination: 'Oslo', start_date: '2027-05-01', end_date: '2027-05-05' })).data;
+
+      // "public" alone does not post; posting needs a public entry.
+      const quiet = (await as(asAna, '/api/diary-entries', 'POST', { trip_id: anaTrip.id, title: 'Only for my share link', visibility: 'public' })).data;
+      assert.equal(quiet.posted_at, null);
+      assert.equal((await as(asAna, '/api/diary-entries', 'POST', { trip_id: anaTrip.id, title: 'x', in_feed: true })).status, 400);
+      assert.equal((await as(asAna, '/api/diary-entries', 'POST', { trip_id: anaTrip.id, title: 'x', visibility: 'trip', in_feed: true })).status, 400);
+      assert.deepEqual((await request('/api/feed')).data, []);
+      assert.deepEqual((await request('/api/people?q=ana')).data, []); // not findable before posting
+      assert.equal((await request(`/api/people/${ana.id}`)).status, 404);
+      assert.equal((await as(asAna, `/api/people/${ana.id}`)).data.posts, 0); // my own profile
+
+      const post = await as(asAna, '/api/diary-entries', 'POST', { trip_id: anaTrip.id, title: 'Bay of Kotor', content: 'Climbed the walls.', visibility: 'public', in_feed: true, place: { name: 'Kotor Fortress', lat: 42.42, lng: 18.77, country_code: 'ME' } });
+      assert.equal(post.status, 201);
+      assert.ok(post.data.posted_at);
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 2)]);
+      const path = (await (await fetch(`${base}/api/storage/trip-photos?trip_id=${anaTrip.id}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${asAna}` }, body: jpeg })).json()).path;
+      await as(asAna, `/api/diary-entries/${post.data.id}/photos`, 'POST', { storage_path: path });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const benPost = (await as(asBen, '/api/diary-entries', 'POST', { trip_id: benTrip.id, title: 'Fjords', visibility: 'public', in_feed: true })).data;
+
+      const feed = await request('/api/feed');
+      assert.deepEqual(feed.data.map((p) => p.title), ['Fjords', 'Bay of Kotor']); // newest first
+      const [fromBen, fromAna] = feed.data;
+      assert.deepEqual(fromBen.author, { id: ben.id, name: 'Wanderly traveler', username: null, avatar_url: null }); // no name on the profile
+      assert.equal(fromAna.author.name, 'Ana Putnica');
+      assert.equal(fromAna.mine, false);
+      assert.deepEqual(fromAna.place, { name: 'Kotor Fortress', address: null, lat: 42.42, lng: 18.77, country_code: 'ME' });
+      assert.equal(fromAna.photos.length, 1);
+      assert.equal((await fetch(`${base}${fromAna.photos[0].url}`)).status, 200); // others can see a posted entry's photos
+      const text = JSON.stringify(feed.data);
+      // (A photo link's path holds the trip's ID; an ID alone opens nothing, every trip route checks membership.)
+      for (const secret of ['@example.com', 'Secret trip name', 'Herceg Novi', 'trip_id', 'Only for my share link']) assert.ok(!text.includes(secret), secret);
+      assert.deepEqual(Object.keys(fromAna).sort(), ['author', 'content', 'entry_date', 'id', 'mine', 'photos', 'place', 'posted_at', 'title']);
+      assert.equal((await as(asAna, '/api/feed')).data[1].mine, true);
+
+      // Pages and one person's posts.
+      const first = (await request('/api/feed?limit=1')).data;
+      assert.deepEqual((await request(`/api/feed?limit=1&before=${encodeURIComponent(first[0].posted_at)}`)).data.map((p) => p.title), ['Bay of Kotor']);
+      assert.deepEqual((await request(`/api/feed?author=${ana.id}`)).data.map((p) => p.title), ['Bay of Kotor']);
+      assert.equal((await request('/api/feed?before=yesterday')).status, 400);
+      assert.equal((await request('/api/feed?limit=51')).status, 400);
+      assert.equal((await request('/api/feed', { as: null })).status, 401);
+
+      // People: found by name or @username once they have posted.
+      assert.deepEqual((await request('/api/people?q=putnica')).data, [{ id: ana.id, name: 'Ana Putnica', username: 'ana_trips', avatar_url: null, posts: 1 }]);
+      assert.equal((await request('/api/people?q=@ana_tr')).data.length, 1);
+      assert.deepEqual((await request('/api/people?q=.*')).data, []); // text, not a pattern
+      assert.equal((await request('/api/people?q=a')).status, 400);
+      assert.deepEqual((await request(`/api/people/${ana.id}`)).data, { id: ana.id, name: 'Ana Putnica', username: 'ana_trips', avatar_url: null, bio: 'Slow travel.', posts: 1 });
+      assert.equal((await request('/api/people/nope')).status, 400);
+
+      // Making it less than public, or taking it off, removes it; posting again keeps the first time.
+      const postedAt = post.data.posted_at;
+      await as(asAna, `/api/diary-entries/${post.data.id}`, 'PATCH', { visibility: 'trip' });
+      assert.deepEqual((await request('/api/feed')).data.map((p) => p.title), ['Fjords']);
+      assert.equal((await request(`/api/people/${ana.id}`)).status, 404);
+      assert.equal((await as(asAna, `/api/diary-entries/${post.data.id}`, 'PATCH', { in_feed: true })).status, 400);
+      const again = await as(asAna, `/api/diary-entries/${post.data.id}`, 'PATCH', { visibility: 'public', in_feed: true });
+      assert.notEqual(again.data.posted_at, null);
+      assert.equal((await as(asAna, `/api/diary-entries/${post.data.id}`, 'PATCH', { title: 'Bay of Kotor!' })).data.posted_at, again.data.posted_at); // other edits keep it
+      assert.ok(new Date(again.data.posted_at) >= new Date(postedAt));
+      await as(asBen, `/api/diary-entries/${benPost.id}`, 'PATCH', { in_feed: false });
+      assert.deepEqual((await request('/api/feed')).data.map((p) => p.title), ['Bay of Kotor!']);
+      assert.equal((await as(asBen, `/api/diary-entries/${benPost.id}`, 'PATCH', { in_feed: true })).data.posted_at !== null, true);
+      // Only the author changes it.
+      assert.equal((await as(asBen, `/api/diary-entries/${post.data.id}`, 'PATCH', { in_feed: false })).status, 404);
+      await Promise.all([ana, ben].map((user) => request('/api/auth/account', { as: tokenFor(user), method: 'DELETE', body: { password: 'x' } })));
     });
     await t.test('trip photos: cover and diary photos stay in the uploader’s folder of the trip, read through signed links', async () => {
       const { fileExists } = await import('../dist/services/storage.service.js');

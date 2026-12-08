@@ -82,7 +82,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -288,6 +288,22 @@ export const openApiDocument = {
     '/api/diary-entries/{id}/photos/{photoId}': {
       parameters: [idParameter, { name: 'photoId', in: 'path', required: true, schema: { type: 'string' } }],
       delete: { tags: ['Diary'], summary: 'Remove a photo from your entry (its file is deleted too)', responses: { 204: { description: 'Removed' }, ...errors, 403: errorResponse('Only the author'), 404: errorResponse('Photo not found') } },
+    },
+    '/api/feed': {
+      get: { tags: ['Feed and people'], summary: 'Diary entries their authors made public and posted (in_feed), newest first, with author name and photo; never emails or trips', parameters: [
+        { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+        { name: 'before', in: 'query', schema: { type: 'string', format: 'date-time' }, description: 'Older posts: posted_at of the last post shown' },
+        { name: 'author', in: 'query', schema: { type: 'string' }, description: "Only this person's posts" },
+      ], responses: { 200: ok('[{ id, title, content, entry_date, place, posted_at, mine, author: { id, name, username, avatar_url }, photos: [{ id, url }] }]'), 400: errors[400], 401: errors[401] } },
+    },
+    '/api/people': {
+      get: { tags: ['Feed and people'], summary: 'Find people who have posted, by name or @username (at most 20)', parameters: [
+        { name: 'q', in: 'query', required: true, schema: { type: 'string', minLength: 2, maxLength: 50 }, example: 'ana' },
+      ], responses: { 200: ok('[{ id, name, username, avatar_url, posts }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 60 searches a minute') } },
+    },
+    '/api/people/{id}': {
+      parameters: [idParameter],
+      get: { tags: ['Feed and people'], summary: "A person's public profile (only once they have posted, or yourself)", responses: { 200: ok('{ id, name, username, avatar_url, bio, posts }'), 400: errors[400], 401: errors[401], 404: errorResponse('This person has no public posts.') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },

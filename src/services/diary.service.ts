@@ -11,6 +11,28 @@ const LINKED_TRIP_NOT_FOUND = 'The linked trip was not found.';
 const UPDATE_OPTIONS = { returnDocument: 'after', runValidators: true } as const;
 // Entries other members can read: shared with the trip, or public (share links) which includes the trip.
 const SHARED: ('trip' | 'public')[] = ['trip', 'public'];
+const FEED_NEEDS_PUBLIC = 'Only public entries can be posted to the feed. Set "Who can read it" to Public.';
+
+/** The input without `in_feed`, which is stored as `posted_at`. */
+function withoutFeedFlag<T extends { in_feed?: boolean }>(input: T): Omit<T, 'in_feed'> {
+  const fields = { ...input };
+  delete fields.in_feed;
+  return fields;
+}
+
+/**
+ * Turns `in_feed` into `posted_at`: posting needs a public entry and keeps the first posting time;
+ * taking it off, or making the entry less than public, removes it from the feed.
+ */
+function feedChange(input: { in_feed?: boolean; visibility?: string }, current?: { visibility: string; posted_at: Date | null }) {
+  const visibility = input.visibility ?? current?.visibility ?? 'private';
+  if (input.in_feed === true) {
+    if (visibility !== 'public') throw new ApiError(400, FEED_NEEDS_PUBLIC);
+    return { posted_at: current?.posted_at ?? new Date() };
+  }
+  if (input.in_feed === false || visibility !== 'public') return { posted_at: null };
+  return {};
+}
 
 /**
  * The diary is personal: everyone writes their own entries, which stay private unless the
@@ -40,13 +62,21 @@ export async function getEntry(userId: string, id: string) {
 export async function createEntry(userId: string, input: CreateDiary) {
   await requireTripRole(userId, input.trip_id, 'viewer', LINKED_TRIP_NOT_FOUND);
   if (input.location_id) await requireOwnedLocation(userId, input.location_id);
-  return DiaryEntry.create({ ...input, user_id: userId });
+  const fields = withoutFeedFlag(input);
+  return DiaryEntry.create({ ...fields, ...feedChange(input), user_id: userId });
 }
 
 export async function updateEntry(userId: string, id: string, input: UpdateDiary) {
   if (input.trip_id) await requireTripRole(userId, input.trip_id, 'viewer', LINKED_TRIP_NOT_FOUND);
   if (input.location_id) await requireOwnedLocation(userId, input.location_id);
-  const entry = await DiaryEntry.findOneAndUpdate({ _id: id, user_id: userId }, { $set: input }, UPDATE_OPTIONS);
+  const fields = withoutFeedFlag(input);
+  let feed = {};
+  if (input.in_feed !== undefined || input.visibility !== undefined) {
+    const current = await DiaryEntry.findOne({ _id: id, user_id: userId }).select('visibility posted_at').lean();
+    if (!current) throw new ApiError(404, NOT_FOUND);
+    feed = feedChange(input, { visibility: current.visibility, posted_at: current.posted_at ?? null });
+  }
+  const entry = await DiaryEntry.findOneAndUpdate({ _id: id, user_id: userId }, { $set: { ...fields, ...feed } }, UPDATE_OPTIONS);
   if (!entry) throw new ApiError(404, NOT_FOUND);
   return entry;
 }

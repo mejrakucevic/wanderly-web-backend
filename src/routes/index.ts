@@ -17,6 +17,7 @@ import locationRoutes from './location.routes.js';
 import placeRoutes from './place.routes.js';
 import profileRoutes from './profile.routes.js';
 import { publicRoutes } from './public.routes.js';
+import { feedRoutes, peopleRoutes } from './social.routes.js';
 import { storageRoutes } from './storage.routes.js';
 import tripRoutes from './trip.routes.js';
 
@@ -47,5 +48,7 @@ export function apiRoutes(config: AuthConfig) {
   router.get('/checklist-templates', checklist.templates);
   router.get('/currencies/rate', balance.rate);
   router.use('/profile', profileRoutes);
+  router.use('/feed', feedRoutes);
+  router.use('/people', peopleRoutes);
   return router;
 }

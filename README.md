@@ -130,6 +130,9 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/cities` | Add a city from the search: `{ place_id, name, country_code, region?, latitude, longitude, status?, visited_at? }`; 409 if already listed |
 | PATCH | `/api/cities/:id` | Change `status` or `visited_at` (moving to the wishlist clears the date) |
 | DELETE | `/api/cities/:id` | Remove a city |
+| GET | `/api/feed?limit=20&before=&author=` | The Wanderly feed: entries their authors posted (`in_feed`), newest first |
+| GET | `/api/people?q=ana` | Find people who have posted, by name or @username |
+| GET | `/api/people/:id` | A person's public profile: name, photo, bio, number of posts |
 | GET | `/api/checklist-templates` | Ready-made lists to start from |
 | POST | `/api/storage/avatars` | Upload a profile photo: the body is the image (JPEG, PNG or WebP, at most 5 MB); returns `{ path }` |
 | POST | `/api/storage/trip-photos?trip_id=ID` | Upload a trip photo (cover or diary) into your folder of a trip you are in (at most 10 MB); returns `{ path }` |
@@ -249,6 +252,13 @@ Files are stored privately in **MongoDB GridFS**, one GridFS bucket per kind of 
 - **Diary photos:** `/api/diary-entries/:id/photos`. Only the author adds or removes them, at most 10 per entry, using their own files of the entry's trip. Anyone who can read the entry sees its photos (a private entry's photos stay with its author).
 - **Who sees a file:** the uploader always; others only the trip's cover and photos of entries shared with the trip. Every file is read through a short-lived signed link.
 - **Clean-up:** removing a photo, deleting an entry, deleting the trip or deleting the account deletes the files as well.
+
+### Feed and people (website only for now)
+
+- **Posting is on purpose:** a diary entry is in the feed only when its author posts it: `in_feed: true` on create or update, which needs `visibility: "public"` (400 otherwise) and is stored as `posted_at`. Entries that were already "public" (for share links) are **not** posted by this. `in_feed: false`, or making the entry less than public, takes it off. Posting again keeps the first time.
+- **What others see:** the entry's title, text, date, place and photos, and the author's name (full name, else @username, else "Wanderly traveler"), profile photo and bio. Never their email, the trip, or their other entries. (A photo's signed link contains the trip's ID in its path; an ID alone opens nothing.)
+- **People:** only people with at least one post can be found (by name or @username) or opened (`/api/people/:id`; 404 otherwise, except for yourself). Searches are limited to 60 a minute.
+- Everything needs sign-in; there is no following yet.
 
 ### Packing and to-do lists
 

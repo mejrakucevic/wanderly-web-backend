@@ -12,8 +12,12 @@ const diaryEntrySchema = new Schema({
   entry_date: { ...dateString, default: () => new Date().toISOString().slice(0, 10) },
   // private: only the author. trip: every member of the trip. public: also visitors of the trip's share links.
   visibility: { type: String, enum: ['private', 'trip', 'public'], default: 'private' },
+  // When the author posted it to the Wanderly feed (everyone signed in can read it); null = not posted.
+  // Only public entries can be posted, and only on purpose: "public" alone doesn't post it.
+  posted_at: { type: Date, default: null },
 }, schemaOptions);
 
 diaryEntrySchema.index({ user_id: 1, trip_id: 1, entry_date: -1 });
+diaryEntrySchema.index({ posted_at: -1, _id: -1 }, { partialFilterExpression: { posted_at: { $type: 'date' } } });
 
 export const DiaryEntry = model('DiaryEntry', diaryEntrySchema, 'diary_entries');
