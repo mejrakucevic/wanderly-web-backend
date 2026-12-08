@@ -125,6 +125,7 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | GET | `/api/explore/featured` | 20 featured destinations in 5 themes, with Wikipedia photo and text |
 | GET | `/api/explore/countries/:code` | A country: capital, population, languages, currencies, about, weather, next holidays |
 | GET | `/api/explore/places/:title` | A place: Wikipedia summary and weather |
+| GET | `/api/explore/cover?destination=Lisbon,%20Portugal` | A photo for a trip without its own cover: the destination city, else its country's capital (Wikipedia); `{ image: null }` when none |
 | GET | `/api/explore/holidays?countries=IT,JP&days=90` | Upcoming public holidays in up to 10 countries, soonest first |
 | POST | `/api/cities` | Add a city from the search: `{ place_id, name, country_code, region?, latitude, longitude, status?, visited_at? }`; 409 if already listed |
 | PATCH | `/api/cities/:id` | Change `status` or `visited_at` (moving to the wishlist clears the date) |
@@ -217,6 +218,7 @@ Ported from the app (backend commit `1c18fdd` there). Explore uses free sources 
 
 - **Privacy:** only country codes and place names are sent, with User-Agent `Wanderly/0.1 (student travel app)`.
 - **Errors:** on 429 the server waits 1 s and retries once. An optional source that is down just leaves its section out.
+- **Default trip covers** (`/api/explore/cover`, website only for now): for a trip without its own cover, the photo of the destination's city on Wikipedia ("Split, Croatia" is tried before "Split", and the article must have coordinates, so it is a place). If there is none, the capital of the destination's country (country names are matched with Node's `Intl.DisplayNames` plus common short names like USA or Bosnia). Flags, coats of arms and maps are skipped, which matters because country articles lead with the flag. Nothing is stored: the site shows the photo until the owner uploads a cover. The link is a Wikimedia thumbnail at 1280 px.
 - **Code:** all outside requests go through `utils/external-fetch.ts`, which handles the cache, timeouts and the retry. Tests replace it with a fake fetch, so they never reach the internet.
 
 ### Places and the map
