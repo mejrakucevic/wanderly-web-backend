@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose';
 import { Trip, TripMember } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
+import { signedUrl } from './storage.service.js';
 
 /**
  * Trip access rules, used by every service that touches trip data:
@@ -56,7 +57,11 @@ export async function tripParticipantIds(trip: { _id: Types.ObjectId; user_id: u
   return [String(trip.user_id), ...members.map(String)];
 }
 
-/** API shape of a trip: the stored fields plus the caller's role, so the site knows which buttons to show. */
-export function withRole(trip: { toJSON(): object }, role: TripRole) {
-  return { ...trip.toJSON(), role };
+/**
+ * API shape of a trip: the stored fields, the caller's role (so the site knows which buttons to
+ * show) and a short-lived link to the cover photo. Everyone in the trip may see the cover.
+ */
+export function withRole(trip: { toJSON(): object; cover_image_path?: string | null }, role: TripRole) {
+  const cover = trip.cover_image_path && trip.cover_image_path.split('/').length === 3 ? signedUrl('trip-photos', trip.cover_image_path) : null;
+  return { ...trip.toJSON(), role, cover_url: cover };
 }

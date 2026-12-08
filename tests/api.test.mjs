@@ -8,7 +8,7 @@ import { connectDatabase, disconnectDatabase } from '../dist/config/database.js'
 import { setRateProvider } from '../dist/services/fx.service.js';
 import { clearExternalCache, setExternalFetch } from '../dist/utils/external-fetch.js';
 import { citiesFromPhoton, fromPhoton, setCityProvider, setGeoProvider } from '../dist/services/geo.service.js';
-import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
+import { Activity, Checklist, City, Country, DiaryPhoto, DiaryEntry, Expense, Location, Profile, ShareLink, Trip, TripInvite, TripMember, User } from '../dist/models/index.js';
 
 // A throwaway database on the local MongoDB server; it is dropped when the tests finish.
 const MONGODB_URI = process.env.MONGODB_TEST_URI ?? `mongodb://127.0.0.1:27017/wanderly_test_${process.pid}`;
@@ -57,7 +57,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 78); // 77 API routes + /health
+      assert.equal(operations.length, 84); // 83 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -427,6 +427,89 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.ok(asked.every((url) => !url.includes(aliceId) && !url.includes('example.com') && !url.includes(token)));
       setExternalFetch((...args) => fetch(...args));
       clearExternalCache();
+    });
+    await t.test('trip photos: cover and diary photos stay in the uploader’s folder of the trip, read through signed links', async () => {
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 3)]);
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `p-${user.id}`, expiresIn: '1h' });
+      const [carol, dave] = await Promise.all(['photo-carol', 'photo-dave'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const asCarol = tokenFor(carol), asDave = tokenFor(dave);
+      const aliceId = (await request('/api/me')).data.id;
+      const upload = async (tripId, as = token, body = jpeg) => {
+        const response = await fetch(`${base}/api/storage/trip-photos?trip_id=${tripId}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${as}` }, body });
+        return { status: response.status, data: await response.json() };
+      };
+      const removeFile = async (path, as = token) => (await fetch(`${base}/api/storage/trip-photos/${path}`, { method: 'DELETE', headers: { Authorization: `Bearer ${as}` } })).status;
+
+      // No cover at creation: the folder needs the trip's ID.
+      assert.equal((await post('/api/trips', { title: 'P', destination: 'Oslo', start_date: '2027-09-01', end_date: '2027-09-03', cover_image_path: 'x/y/z.jpg' })).status, 400);
+      const trip = (await post('/api/trips', { title: 'Photos', destination: 'Oslo', start_date: '2027-09-01', end_date: '2027-09-03' })).data;
+      assert.equal(trip.cover_url, null);
+      await TripMember.create([{ trip_id: trip.id, user_id: carol.id, role: 'viewer', added_by: aliceId }]);
+
+      // Uploads go only into your own folder of a trip you are in, 10 MB at most.
+      assert.equal((await upload(trip.id, asDave)).status, 404);
+      assert.equal((await upload('not-an-id')).status, 400);
+      assert.equal((await upload(trip.id, token, Buffer.concat([jpeg, Buffer.alloc(10 * 1024 * 1024)]))).status, 413);
+      const cover = await upload(trip.id);
+      assert.equal(cover.status, 201);
+      assert.match(cover.data.path, new RegExp(`^${trip.id}/${aliceId}/[a-f0-9]{24}\\.jpg$`));
+      const carolsFile = (await upload(trip.id, asCarol)).data.path; // viewers can upload for their diary
+
+      // Cover: the owner's own file of this trip only.
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: carolsFile })).status, 400);
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: `${aliceTrip}/${aliceId}/x.jpg` })).status, 400);
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: `${trip.id}/${aliceId}/missing.jpg` })).status, 400);
+      const covered = await patch(`/api/trips/${trip.id}`, { cover_image_path: cover.data.path });
+      assert.equal(covered.data.cover_image_path, cover.data.path);
+      assert.match(covered.data.cover_url, /^\/api\/storage\/trip-photos\/.+\?expires=\d+&signature=/);
+      const seen = await request(`/api/trips/${trip.id}`, { as: asCarol }); // members see the cover
+      assert.equal((await fetch(`${base}${seen.data.cover_url}`)).status, 200);
+      assert.equal(await removeFile(cover.data.path), 409); // still the cover
+
+      // Diary photos: the author adds (max 10) and removes; readers of the entry see them.
+      const entry = (await post('/api/diary-entries', { trip_id: trip.id, title: 'Fjords', visibility: 'trip' })).data;
+      const photos = `/api/diary-entries/${entry.id}/photos`;
+      assert.equal((await post(photos, { storage_path: `${trip.id}/${aliceId}/../x.jpg` })).status, 400);
+      assert.equal((await post(photos, { storage_path: carolsFile })).status, 400); // not my file
+      assert.equal((await post(photos, { storage_path: `${trip.id}/${aliceId}/a.gif` })).status, 400);
+      const file = (await upload(trip.id)).data.path;
+      const added = await post(photos, { storage_path: file });
+      assert.equal(added.status, 201);
+      assert.equal(added.data.user_id, aliceId);
+      const listed = await request(photos, { as: asCarol });
+      assert.equal(listed.data.length, 1);
+      assert.equal((await fetch(`${base}${listed.data[0].url}`)).status, 200);
+      assert.equal((await request(photos, { as: asDave })).status, 404); // outside the trip
+      assert.equal((await request(photos, { as: asCarol, method: 'POST', body: { storage_path: carolsFile } })).status, 403); // not the author
+      assert.equal((await request(`${photos}/${added.data.id}`, { as: asCarol, method: 'DELETE' })).status, 403);
+      const many = await Promise.all(Array.from({ length: 9 }, () => upload(trip.id)));
+      for (const extra of many) assert.equal((await post(photos, { storage_path: extra.data.path })).status, 201);
+      const eleventh = (await upload(trip.id)).data.path;
+      assert.equal((await post(photos, { storage_path: eleventh })).status, 400); // at most 10
+      assert.equal(await removeFile(eleventh, asCarol), 404); // not hers
+      assert.equal(await removeFile(eleventh), 204); // the uploader removes an unused file
+      assert.equal(await removeFile(file), 409); // still a diary photo
+      assert.equal((await del(`${photos}/${added.data.id}`)).status, 204);
+      assert.equal(await fileExists('trip-photos', file), false); // its file went too
+      assert.equal((await request(photos)).data.length, 9);
+
+      // A private entry's photos stay with its author.
+      const secret = (await post('/api/diary-entries', { trip_id: trip.id, title: 'Mine' })).data;
+      const secretFile = (await upload(trip.id)).data.path;
+      await post(`/api/diary-entries/${secret.id}/photos`, { storage_path: secretFile });
+      assert.equal((await request(`/api/diary-entries/${secret.id}/photos`, { as: asCarol })).status, 404);
+      // Deleting the entry deletes its photos and files.
+      assert.equal((await del(`/api/diary-entries/${secret.id}`)).status, 204);
+      assert.equal(await fileExists('trip-photos', secretFile), false);
+
+      // Replacing the cover deletes the old file; deleting the trip deletes every photo.
+      const newCover = (await upload(trip.id)).data.path;
+      await patch(`/api/trips/${trip.id}`, { cover_image_path: newCover });
+      assert.equal(await fileExists('trip-photos', cover.data.path), false);
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
+      assert.equal(await DiaryPhoto.countDocuments({ entry_id: entry.id }), 0);
+      for (const path of [newCover, carolsFile, many[0].data.path]) assert.equal(await fileExists('trip-photos', path), false);
     });
     await t.test('locations: owner-only CRUD, coordinates validated, delete unlinks diary entries', async () => {
       const place = { name: 'Belém Tower', city: 'Lisbon', country_code: 'PT', latitude: 38.69, longitude: -9.21 };

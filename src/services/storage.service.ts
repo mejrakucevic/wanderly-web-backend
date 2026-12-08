@@ -7,10 +7,12 @@ import { ApiError } from '../utils/api-error.js';
  * buckets with paths "<owner id>/<file>". Nothing is public: files are read through short-lived
  * signed links (`signedUrl`), which an <img> tag can load without a token.
  */
-export type BucketName = 'avatars';
+export type BucketName = 'avatars' | 'trip-photos';
 type BucketRules = { maxBytes: number };
 export const BUCKETS: Record<BucketName, BucketRules> = {
   avatars: { maxBytes: 5 * 1024 * 1024 },
+  // Trip covers and diary photos, at "<trip id>/<user id>/<file>" (same layout as the app).
+  'trip-photos': { maxBytes: 10 * 1024 * 1024 },
 };
 
 const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' } as const;
@@ -43,15 +45,31 @@ export function isOwnPath(path: string, ownerId: string) {
   return folder === ownerId && Boolean(file) && rest.length === 0 && FILE_NAME.test(file);
 }
 
-/** Stores an image in the owner's folder and returns its path. */
-export async function saveImage(name: BucketName, ownerId: string, data: Buffer) {
+/** "<trip id>/<user id>/<file>": a photo directly in this user's own folder of this trip. */
+export function isTripPhotoPath(path: string, tripId: string, userId: string) {
+  const [trip, user, file, ...rest] = path.split('/');
+  return trip === tripId && user === userId && Boolean(file) && rest.length === 0 && FILE_NAME.test(file);
+}
+
+/** Who uploaded a file, from its path: avatars "<user>/<file>", trip photos "<trip>/<user>/<file>". */
+export function uploaderOf(name: BucketName, path: string) {
+  const parts = path.split('/');
+  return name === 'avatars' ? parts[0] : parts[1];
+}
+
+/**
+ * Stores an image in the uploader's folder and returns its path. `tripId` puts it in the trip's
+ * folder (trip photos); the caller checks that the uploader is in that trip.
+ */
+export async function saveImage(name: BucketName, ownerId: string, data: Buffer, tripId?: string) {
   if (!data.length) throw new ApiError(400, 'Choose a photo to upload.');
   if (data.length > BUCKETS[name].maxBytes) throw new ApiError(413, `The photo is too large (at most ${BUCKETS[name].maxBytes / 1024 / 1024} MB).`);
   const type = sniffImageType(data);
   if (!type) throw new ApiError(415, 'Use a JPEG, PNG or WebP photo.');
-  const path = `${ownerId}/${randomBytes(12).toString('hex')}.${TYPES[type]}`;
+  const folder = tripId ? `${tripId}/${ownerId}` : ownerId;
+  const path = `${folder}/${randomBytes(12).toString('hex')}.${TYPES[type]}`;
   await new Promise<void>((resolve, reject) => {
-    const upload = bucket(name).openUploadStream(path, { metadata: { owner: ownerId, contentType: type } });
+    const upload = bucket(name).openUploadStream(path, { metadata: { owner: ownerId, trip: tripId ?? null, contentType: type } });
     upload.once('finish', () => resolve());
     upload.once('error', reject);
     upload.end(data);
@@ -70,7 +88,13 @@ export async function deleteFile(name: BucketName, path: string | null | undefin
   await Promise.all(files.map((file) => bucket(name).delete(file._id)));
 }
 
-/** Deletes every file in a user's folder (account deletion). */
+/** Deletes every file of a trip (trip deletion). */
+export async function deleteTripFiles(tripId: string) {
+  const files = await bucket('trip-photos').find({ 'metadata.trip': tripId }).toArray();
+  await Promise.all(files.map((file) => bucket('trip-photos').delete(file._id)));
+}
+
+/** Deletes every file a user uploaded to a bucket (account deletion). */
 export async function deleteFolder(name: BucketName, ownerId: string) {
   const files = await bucket(name).find({ 'metadata.owner': ownerId }).toArray();
   await Promise.all(files.map((file) => bucket(name).delete(file._id)));

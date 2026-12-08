@@ -3,6 +3,7 @@ import { ApiError } from '../utils/api-error.js';
 import { createSecretToken, hashSecretToken } from '../utils/secret-token.js';
 import type { CreateShareLink, UpdateShareLink } from '../validators/share-link.validator.js';
 import { requireTripRole } from './access.service.js';
+import { signedUrl } from './storage.service.js';
 
 const NOT_FOUND = 'Share link not found.';
 const INVALID_LINK = 'This link is invalid or has expired.';
@@ -71,6 +72,7 @@ export async function getPublicTrip(token: string) {
       end_date: trip.end_date,
       description: trip.description,
       cover_image_path: trip.cover_image_path,
+      cover_url: trip.cover_image_path && trip.cover_image_path.split('/').length === 3 ? signedUrl('trip-photos', trip.cover_image_path) : null,
     },
     plan: link.show_plan
       ? plan.map((item) => ({

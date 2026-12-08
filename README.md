@@ -78,6 +78,9 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/diary-entries` | Create entry referencing an owned trip |
 | PATCH | `/api/diary-entries/:id` | Update owned entry |
 | DELETE | `/api/diary-entries/:id` | Delete owned entry |
+| GET | `/api/diary-entries/:id/photos` | Photos of an entry, each with a signed `url` (anyone who can read the entry) |
+| POST | `/api/diary-entries/:id/photos` | The author adds an uploaded photo `{ storage_path }` (at most 10 per entry) |
+| DELETE | `/api/diary-entries/:id/photos/:photoId` | The author removes a photo; its file is deleted too |
 | GET | `/api/profile` | Own profile, or null if never saved |
 | PATCH | `/api/profile` | Create/update own profile (`username` must be unique: 409 if taken) |
 | GET | `/api/activities?trip_id=ID&limit=20&offset=0` | List own trip plan items; trip filter optional |
@@ -128,7 +131,9 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | DELETE | `/api/cities/:id` | Remove a city |
 | GET | `/api/checklist-templates` | Ready-made lists to start from |
 | POST | `/api/storage/avatars` | Upload a profile photo: the body is the image (JPEG, PNG or WebP, at most 5 MB); returns `{ path }` |
-| GET | `/api/storage/:bucket/:owner/:file?expires=&signature=` | **No token.** Read a file through a signed link from the API, e.g. `avatar_url` |
+| POST | `/api/storage/trip-photos?trip_id=ID` | Upload a trip photo (cover or diary) into your folder of a trip you are in (at most 10 MB); returns `{ path }` |
+| GET | `/api/storage/:bucket/...path?expires=&signature=` | **No token.** Read a file through a signed link from the API, e.g. `avatar_url`, `cover_url` |
+| DELETE | `/api/storage/:bucket/...path` | Delete your own file (409 while it is still a cover or diary photo) |
 | GET | `/api/trips/:id/checklists` | The trip's shared lists and my personal ones; each has `can_edit` |
 | POST | `/api/trips/:id/checklists` | Create a list: `{ title?, kind? (packing, todo), personal? (default false), templates? }` |
 | GET / PATCH / DELETE | `/api/checklists/:id` | Get, rename (`{ title }`) or delete a list |
@@ -136,7 +141,7 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | PATCH / DELETE | `/api/checklists/:id/items/:itemId` | Change or tick off an item (`text`, `quantity`, `category`, `assigned_to`, `checked`), or delete it |
 | POST | `/api/checklists/:id/reset` | Untick every item |
 
-Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, cover_image_path, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, place, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
+Trip creation requires title, destination, start_date, and end_date (`YYYY-MM-DD`). Optional fields: description, budget (default 0), currency (default EUR). Diary creation requires title and trip_id; optional fields: location_id, place, content, entry_date (default today). Profile fields: username, full_name, avatar_path, bio. Payloads cannot supply ownership, IDs, or timestamps. Pagination accepts 1–100 rows and a nonnegative offset. Unknown fields, invalid IDs/dates, negative budgets, and reversed date ranges are rejected.
 
 ## Sharing trips
 
@@ -227,12 +232,20 @@ Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, co
 
 ### Profile photos and file storage
 
-Files are stored privately in **MongoDB GridFS**, one GridFS bucket per kind of file (`avatars`). Paths look like Supabase Storage paths in the mobile app: `<user id>/<file>`.
+Files are stored privately in **MongoDB GridFS**, one GridFS bucket per kind of file (`avatars`, `trip-photos`). Paths look like Supabase Storage paths in the mobile app: `<user id>/<file>` for avatars and `<trip id>/<user id>/<file>` for trip photos.
 
 - **Upload:** `POST /api/storage/avatars` with the image as the body. The real type is read from the first bytes (a renamed file is refused with 415). The file goes into the caller's own folder, and the response is `{ path }`.
 - **Set the photo:** `PATCH /api/profile { avatar_path }` accepts only an existing file in the caller's own folder. Replacing or removing (`null`) the photo deletes the old file.
 - **Read:** nothing is public. Profile responses include `avatar_url`, a signed link valid for about an hour (HMAC with a key derived from `JWT_SECRET`). The expiry is rounded to the hour, so the link stays the same and browsers can cache it.
 - **Limits:** 60 uploads an hour per user. Deleting the account deletes the user's files.
+
+### Trip cover and diary photos
+
+- **Upload:** `POST /api/storage/trip-photos?trip_id=ID` (JPEG, PNG or WebP, at most 10 MB). Any member of the trip can upload, always into their own folder of that trip; outsiders get 404.
+- **Cover:** only the owner sets it, with `PATCH /api/trips/:id { cover_image_path }`, and only to their own file of that trip. A new trip cannot have a cover yet (its folder needs the trip's ID). Trip responses include `cover_url` (a signed link, or `null`). Replacing the cover deletes the old file.
+- **Diary photos:** `/api/diary-entries/:id/photos`. Only the author adds or removes them, at most 10 per entry, using their own files of the entry's trip. Anyone who can read the entry sees its photos (a private entry's photos stay with its author).
+- **Who sees a file:** the uploader always; others only the trip's cover and photos of entries shared with the trip. Every file is read through a short-lived signed link.
+- **Clean-up:** removing a photo, deleting an entry, deleting the trip or deleting the account deletes the files as well.
 
 ### Packing and to-do lists
 

@@ -247,7 +247,8 @@ export const openApiDocument = {
       ], responses: { 200: ok('[{ name, address, lat, lng, country_code, provider_id, kind }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 30 searches a minute'), 503: errorResponse('Place search unavailable') } },
     },
     '/api/storage/{bucket}': {
-      parameters: [{ name: 'bucket', in: 'path', required: true, schema: { type: 'string', enum: ['avatars'] } }],
+      parameters: [{ name: 'bucket', in: 'path', required: true, schema: { type: 'string', enum: ['avatars', 'trip-photos'] } },
+        { name: 'trip_id', in: 'query', schema: { type: 'string' }, description: 'Required for trip-photos: a trip you are in' }],
       post: { tags: ['Storage'], summary: 'Upload a photo to your own folder (body: the image; JPEG, PNG or WebP, at most 5 MB)',
         requestBody: { required: true, content: { 'image/jpeg': { schema: { type: 'string', format: 'binary' } }, 'image/png': { schema: { type: 'string', format: 'binary' } }, 'image/webp': { schema: { type: 'string', format: 'binary' } } } },
         responses: { 201: ok('{ path: "<your user id>/<file>" } for PATCH /api/profile avatar_path'), 400: errors[400], 401: errors[401], 413: errorResponse('Too large'), 415: errorResponse('Not a JPEG, PNG or WebP image') } },
@@ -261,6 +262,25 @@ export const openApiDocument = {
         { name: 'signature', in: 'query', required: true, schema: { type: 'string' } },
       ],
       get: { tags: ['Storage'], summary: 'Read a file through a signed link from the API (e.g. avatar_url); no token needed', security: [], responses: { 200: { description: 'The file' }, 403: errorResponse('Invalid or expired link'), 404: errorResponse('File not found') } },
+      delete: { tags: ['Storage'], summary: 'Delete your own file (not while it is your profile photo)', responses: { 204: { description: 'Deleted' }, 401: errors[401], 404: errorResponse('File not found') } },
+    },
+    '/api/storage/trip-photos/{trip}/{user}/{file}': {
+      parameters: [
+        { name: 'trip', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'user', in: 'path', required: true, schema: { type: 'string' } },
+        { name: 'file', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      get: { tags: ['Storage'], summary: 'Read a trip photo through a signed link (cover_url, photo url); no token needed', security: [], responses: { 200: { description: 'The file' }, 403: errorResponse('Invalid or expired link'), 404: errorResponse('File not found') } },
+      delete: { tags: ['Storage'], summary: 'The uploader deletes their own unused file', responses: { 204: { description: 'Deleted' }, 401: errors[401], 404: errorResponse('File not found'), 409: errorResponse('Still used as a cover or diary photo') } },
+    },
+    '/api/diary-entries/{id}/photos': {
+      parameters: [idParameter],
+      get: { tags: ['Diary'], summary: 'Photos of an entry, each with a signed url (anyone who can read the entry)', responses: { 200: ok('[{ id, storage_path, url, sort_order }]'), ...errors, 404: errorResponse('Entry not found') } },
+      post: { tags: ['Diary'], summary: 'Add an uploaded photo to your entry (at most 10)', requestBody: body(z.strictObject({ storage_path: z.string().min(1).max(300) }), { storage_path: '<trip id>/<your id>/<file>.jpg' }), responses: { 201: ok('Photo'), ...errors, 403: errorResponse('Only the author'), 404: errorResponse('Entry not found') } },
+    },
+    '/api/diary-entries/{id}/photos/{photoId}': {
+      parameters: [idParameter, { name: 'photoId', in: 'path', required: true, schema: { type: 'string' } }],
+      delete: { tags: ['Diary'], summary: 'Remove a photo from your entry (its file is deleted too)', responses: { 204: { description: 'Removed' }, ...errors, 403: errorResponse('Only the author'), 404: errorResponse('Photo not found') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },

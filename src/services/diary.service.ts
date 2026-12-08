@@ -1,5 +1,6 @@
 import { DiaryEntry } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
+import { deletePhotosOf } from './photo.service.js';
 import type { Page } from '../validators/common.validator.js';
 import type { CreateDiary, UpdateDiary } from '../validators/diary.validator.js';
 import { accessibleTripIds, getTripAccess, requireTripRole } from './access.service.js';
@@ -53,4 +54,5 @@ export async function updateEntry(userId: string, id: string, input: UpdateDiary
 export async function deleteEntry(userId: string, id: string) {
   const { deletedCount } = await DiaryEntry.deleteOne({ _id: id, user_id: userId });
   if (!deletedCount) throw new ApiError(404, NOT_FOUND);
+  await deletePhotosOf([id]); // its photos and their files go too
 }
