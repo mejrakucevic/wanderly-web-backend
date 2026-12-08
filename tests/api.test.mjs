@@ -845,6 +845,41 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await search('q=Alfama&lat=38.7')).status, 400);
       assert.equal((await search('q=Alfama&lat=95&lng=0')).status, 400);
       assert.equal((await search('q=broken')).status, 503);
+
+      // Photon is down: while typing, searches fail at once (Photon is skipped for a minute);
+      // a search sent with Enter (submit=1) goes to Nominatim instead. Same for city search.
+      const before = calls;
+      const typing = await search('q=Belem');
+      assert.equal(typing.status, 503);
+      assert.match(typing.data.error, /Press Enter/);
+      assert.equal(calls, before);
+      const asked = [];
+      setExternalFetch(async (input) => {
+        asked.push(String(input));
+        if (String(input).includes('featureType=settlement')) {
+          return Response.json([
+            { osm_type: 'relation', osm_id: 8480923, lat: '43.34', lon: '17.81', name: 'Mostar', addresstype: 'city', type: 'administrative', address: { state: 'Federation of Bosnia and Herzegovina', country_code: 'ba' } },
+            { osm_type: 'node', osm_id: 5, lat: '43.3', lon: '17.8', name: 'Mostarski Gradac', addresstype: 'village', address: { country_code: 'ba' } },
+          ]);
+        }
+        return Response.json([
+          { osm_type: 'node', osm_id: 7, lat: '38.6916', lon: '-9.216', name: 'Belém Tower', type: 'attraction', address: { road: 'Avenida de Brasília', city: 'Lisbon', country: 'Portugal', country_code: 'pt' } },
+          { osm_type: 'node', osm_id: 7, lat: '38.6916', lon: '-9.216', name: 'Belém Tower (again)' },
+        ]);
+      });
+      const backup = await search('q=Belem&lat=38.7&lng=-9.1&submit=1');
+      assert.equal(backup.status, 200);
+      assert.deepEqual(backup.data, [{ name: 'Belém Tower', address: 'Avenida de Brasília, Lisbon, Portugal', lat: 38.6916, lng: -9.216, country_code: 'PT', provider_id: 'osm:N7', kind: 'attraction' }]);
+      assert.match(asked[0], /^https:\/\/nominatim\.openstreetmap\.org\/search\?q=Belem&format=jsonv2&.*viewbox=/);
+      assert.equal((await search('q=Belem&lat=38.7&lng=-9.1')).status, 200); // now cached for typing too
+      assert.equal((await request('/api/places/search?q=Mostar&country=BA')).status, 503);
+      const cities = await request('/api/places/search?q=Mostar&country=BA&submit=1');
+      assert.deepEqual(cities.data, [{ place_id: 'R8480923', name: 'Mostar', country_code: 'BA', region: 'Federation of Bosnia and Herzegovina', latitude: 43.34, longitude: 17.81 }]);
+      assert.match(asked[1], /featureType=settlement&countrycodes=ba/);
+      assert.equal(calls, before); // Photon was never asked meanwhile
+      assert.equal((await search('q=Belem&submit=yes')).status, 400);
+      setExternalFetch((...args) => fetch(...args));
+      clearExternalCache();
       assert.equal((await request('/api/places/lookup?q=Alfama', { as: null })).status, 401);
       setGeoProvider(null);
 

@@ -28,6 +28,8 @@ export const citySearch = z.object({
   // e.g. the country's capital, so nearby places come first
   lat: z.coerce.number().min(-90).max(90).optional(),
   lon: z.coerce.number().min(-180).max(180).optional(),
+  // "1" when the user pressed Enter: then the slower backup search may be used (see geo.service).
+  submit: z.enum(['1', 'true']).optional().transform(Boolean),
 });
 
 export type CreateCity = z.infer<typeof createCity>;

@@ -227,7 +227,8 @@ Plan items and diary entries can have a `place`: `{ name, lat, lng, address?, co
 - **Search:** `GET /api/places/lookup` looks places up with [Photon](https://photon.komoot.io). Photon is free, needs no API key and uses OpenStreetMap data.
   - Each result has `name`, `address`, `lat`, `lng`, `country_code`, `provider_id` and `kind` (e.g. hotel, museum).
   - With `lat` and `lng`, results near that point come first. The site sends the middle of the trip's other pins.
-- **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches. If Photon is down, the search returns 503, and items can still be saved without a place.
+- **Fair use:** results are cached in `geocode_cache` for 7 days, and each user can search 30 times a minute. The site waits until the user stops typing before it searches.
+- **When Photon is down:** the server skips Photon for a minute, so typing gets a quick 503 ("Press Enter to search") instead of waiting for timeouts. A search the user sends with Enter (`submit=1`, on both `/api/places/lookup` and `/api/places/search`) then goes to [Nominatim](https://nominatim.org), the same OpenStreetMap data. Nominatim's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) forbids search-as-you-type and allows one request a second, so it is only used on Enter, requests from the whole server are spaced 1.1 s apart, and results are cached like Photon's. Items can always be saved without a place.
 - **Share links** show each pin's name, address and coordinates, but not `provider_id`.
 
 ### Profile photos and file storage
