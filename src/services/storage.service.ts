@@ -82,22 +82,29 @@ export async function fileExists(name: BucketName, path: string) {
 }
 
 /** Deletes a file if it is there (deleting twice is fine). */
+/**
+ * Deletes the files matching `filter`. A file that is already gone (e.g. two clean-ups of the same
+ * file running at once) is not an error.
+ */
+async function deleteWhere(name: BucketName, filter: Record<string, string>) {
+  const files = await bucket(name).find(filter).toArray();
+  await Promise.all(files.map((file) => bucket(name).delete(file._id).catch((error: Error) => {
+    if (!/File not found/i.test(error.message)) throw error;
+  })));
+}
+
 export async function deleteFile(name: BucketName, path: string | null | undefined) {
-  if (!path) return;
-  const files = await bucket(name).find({ filename: path }).toArray();
-  await Promise.all(files.map((file) => bucket(name).delete(file._id)));
+  if (path) await deleteWhere(name, { filename: path });
 }
 
 /** Deletes every file of a trip (trip deletion). */
 export async function deleteTripFiles(tripId: string) {
-  const files = await bucket('trip-photos').find({ 'metadata.trip': tripId }).toArray();
-  await Promise.all(files.map((file) => bucket('trip-photos').delete(file._id)));
+  await deleteWhere('trip-photos', { 'metadata.trip': tripId });
 }
 
 /** Deletes every file a user uploaded to a bucket (account deletion). */
 export async function deleteFolder(name: BucketName, ownerId: string) {
-  const files = await bucket(name).find({ 'metadata.owner': ownerId }).toArray();
-  await Promise.all(files.map((file) => bucket(name).delete(file._id)));
+  await deleteWhere(name, { 'metadata.owner': ownerId });
 }
 
 function signature(name: string, path: string, expires: number) {

@@ -958,7 +958,12 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
     });
     await t.test('deleting the account needs the password and removes all of my data only', async () => {
       const aliceId = (await request('/api/me')).data.id;
-      await post('/api/trips', validTrip);
+      const lastTrip = (await post('/api/trips', validTrip)).data;
+      // A photo in my own trip is both a trip file and in my folder: both clean-ups find it.
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(100, 1)]);
+      const uploaded = await fetch(`${base}/api/storage/trip-photos?trip_id=${lastTrip.id}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${token}` }, body: jpeg });
+      const tripPhoto = (await uploaded.json()).path;
+      await patch(`/api/trips/${lastTrip.id}`, { cover_image_path: tripPhoto });
       assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'wrong' } })).status, 401);
       assert.equal((await request('/api/auth/account', { method: 'DELETE', body: { password: 'brand-new-password' } })).status, 204);
       assert.equal((await request('/api/me')).status, 401);
@@ -966,6 +971,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal(await Profile.countDocuments({ _id: aliceId }), 0);
       const { fileExists } = await import('../dist/services/storage.service.js');
       assert.equal(await fileExists('avatars', globalThis.aliceAvatarPath), false); // photos go with the account
+      assert.equal(await fileExists('trip-photos', tripPhoto), false);
       assert.equal(await User.countDocuments({ email: 'alice@example.com' }), 0);
       assert.ok(await User.exists({ _id: bob._id }));
       assert.equal(await Trip.countDocuments({ user_id: bob._id }), 1);
