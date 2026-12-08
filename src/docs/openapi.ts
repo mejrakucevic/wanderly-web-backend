@@ -210,7 +210,8 @@ export const openApiDocument = {
         { name: 'country', in: 'query', schema: { type: 'string', pattern: '^[A-Z]{2}$' }, example: 'BA' },
         { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lon: rank places near this point first (e.g. the capital)' },
         { name: 'lon', in: 'query', schema: { type: 'number' } },
-      ], responses: { 200: ok('Up to 10 [{ place_id, name, country_code, region, latitude, longitude }]'), 400: errors[400], 401: errors[401], 503: errorResponse('City search unavailable') } },
+        { name: 'submit', in: 'query', schema: { type: 'string', enum: ['1', 'true'] }, description: 'Send when the user pressed Enter: if Photon is down, Nominatim answers instead (never while typing)' },
+      ], responses: { 200: ok('Up to 10 [{ place_id, name, country_code, region, latitude, longitude }]'), 400: errors[400], 401: errors[401], 503: errorResponse('City search unavailable; while Photon is down, only with submit=1') } },
     },
     '/api/explore/featured': {
       get: { tags: ['Explore'], summary: '20 featured destinations in 5 themes, with Wikipedia photo and text (one batched request, cached 7 days)', responses: { 200: ok('{ themes[], destinations[], sources }'), 401: errors[401], 502: errorResponse('Wikipedia not reachable') } },
@@ -244,7 +245,8 @@ export const openApiDocument = {
         { name: 'lat', in: 'query', schema: { type: 'number' }, description: 'With lng: rank results near this point first' },
         { name: 'lng', in: 'query', schema: { type: 'number' } },
         { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 10, default: 6 } },
-      ], responses: { 200: ok('[{ name, address, lat, lng, country_code, provider_id, kind }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 30 searches a minute'), 503: errorResponse('Place search unavailable') } },
+        { name: 'submit', in: 'query', schema: { type: 'string', enum: ['1', 'true'] }, description: 'Send when the user pressed Enter: if Photon is down, Nominatim answers instead (never while typing)' },
+      ], responses: { 200: ok('[{ name, address, lat, lng, country_code, provider_id, kind }]'), 400: errors[400], 401: errors[401], 429: errorResponse('More than 30 searches a minute'), 503: errorResponse('Place search unavailable; while Photon is down, only with submit=1') } },
     },
     '/api/storage/{bucket}': {
       parameters: [{ name: 'bucket', in: 'path', required: true, schema: { type: 'string', enum: ['avatars', 'trip-photos'] } },
