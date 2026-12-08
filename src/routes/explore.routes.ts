@@ -5,6 +5,7 @@ import * as explore from '../controllers/explore.controller.js';
 const router = Router();
 router.get('/featured', explore.featured);
 router.get('/holidays', explore.holidays);
+router.get('/cover', explore.cover);
 router.get('/countries/:code', explore.country);
 router.get('/places/:title', explore.place);
 export default router;

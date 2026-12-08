@@ -9,6 +9,7 @@ const holidaysQuery = z.object({
   days: z.coerce.number().int().min(1).max(365).default(90),
 });
 const placeTitle = z.string().trim().min(1).max(150);
+const coverQuery = z.strictObject({ destination: z.string().trim().min(1).max(200) });
 
 export async function featured(_req: Request, res: Response) {
   res.json(await exploreService.featured());
@@ -22,6 +23,12 @@ export async function country(req: Request, res: Response) {
 /** GET /api/explore/places/Kyoto */
 export async function place(req: Request, res: Response) {
   res.json(await exploreService.explorePlace(placeTitle.parse(req.params.title)));
+}
+
+/** GET /api/explore/cover?destination=Lisbon,%20Portugal: a photo for a trip without its own cover. */
+export async function cover(req: Request, res: Response) {
+  const photo = await exploreService.defaultCover(coverQuery.parse(req.query).destination);
+  res.json(photo ?? { image: null });
 }
 
 /** GET /api/explore/holidays?countries=IT,JP&days=90 */

@@ -1,5 +1,6 @@
 import { FEATURED_DESTINATIONS, THEMES } from '../data/featured-destinations.js';
 import { ApiError } from '../utils/api-error.js';
+import { countryCodeOf, countryNameOf } from '../utils/country-names.js';
 import { getJson } from '../utils/external-fetch.js';
 
 /**
@@ -166,6 +167,52 @@ export async function featured() {
     }] : [];
   });
   return { themes: THEMES, destinations, sources: ['Wikipedia'] };
+}
+
+// ---- Default trip covers ----------------------------------------------------------------------
+
+/** Flags, coats of arms, maps and other drawings are not photos (country articles usually lead with the flag). */
+export function isPhoto(url: string) {
+  const file = decodeURIComponent(url.split('/').pop() ?? '');
+  if (/\.svg\b/i.test(url)) return false;
+  return !/(^|[^a-z])(flag|coat[_ ]of[_ ]arms|emblem|seal|map|locator|location|orthographic|logo)/i.test(file.replace(/^\d+px-/, ''));
+}
+
+/** A Wikimedia thumbnail link at about 1280 px wide (a standard size), or the link as it is. */
+export function coverSize(url: string) {
+  return /\/thumb\//.test(url) ? url.replace(/\/\d+px-([^/?]+)(\?.*)?$/, '/1280px-$1') : url;
+}
+
+/** The article's photo when it is about a place (has coordinates) and leads with a real photo. */
+async function placePhoto(title: string) {
+  const page = await wikipedia(title);
+  const image = page?.thumbnail ?? page?.image;
+  if (!page || !page.coordinates || !image || !isPhoto(image)) return null;
+  return { image: coverSize(image), title: page.title, url: page.url };
+}
+
+/**
+ * A photo for a trip without a cover: the destination city from Wikipedia ("Lisbon, Portugal" →
+ * Lisbon), else the capital of the destination's country. Null when neither is found.
+ */
+export async function defaultCover(destination: string) {
+  const parts = destination.split(',').map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const code = countryCodeOf(parts[parts.length - 1]) ?? countryCodeOf(destination);
+  const country = code ? countryNameOf(code) : null;
+  const city = countryCodeOf(parts[0]) ? null : parts[0]; // "Portugal" alone has no city
+
+  if (city) {
+    // "Split, Croatia" finds the city when "Split" alone is a disambiguation page.
+    for (const title of country ? [`${city}, ${country}`, city] : [city]) {
+      const photo = await placePhoto(title);
+      if (photo) return { ...photo, kind: 'destination' as const, country_code: code };
+    }
+  }
+  if (!code) return null;
+  const facts = await countryFacts(code);
+  const photo = facts?.capital ? (await placePhoto(`${facts.capital}, ${country}`)) ?? (await placePhoto(facts.capital)) : null;
+  return photo ? { ...photo, kind: 'capital' as const, country_code: code } : null;
 }
 
 /** Upcoming public holidays in up to 10 countries (e.g. your wishlist), soonest first. */
