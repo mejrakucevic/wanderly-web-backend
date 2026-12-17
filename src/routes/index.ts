@@ -1,8 +1,10 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import * as ai from '../controllers/ai.controller.js';
 import { createAuthController } from '../controllers/auth.controller.js';
 import * as balance from '../controllers/balance.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
-import type { AuthConfig } from '../types/api.js';
+import type { AuthConfig, AuthResponse } from '../types/api.js';
 import activityRoutes from './activity.routes.js';
 import cityRoutes from './city.routes.js';
 import checklistRoutes from './checklist.routes.js';
@@ -34,6 +36,17 @@ export function apiRoutes(config: AuthConfig) {
   const account = createAuthController(config);
   router.get('/me', account.me);
   router.get('/me/export', account.exportData);
+  // AI planner and chat (Google Gemini, free tier): 10 requests a minute per user.
+  const aiLimit = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 10,
+    keyGenerator: (_req, res) => (res as AuthResponse).locals.userId,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many AI requests. Wait a minute and try again.' },
+  });
+  router.post('/trips/:id/ai/plan', aiLimit, ai.plan);
+  router.post('/trips/:id/ai/chat', aiLimit, ai.chat);
   router.use('/trips', tripRoutes);
   router.use('/diary-entries', diaryRoutes);
   router.use('/activities', activityRoutes);

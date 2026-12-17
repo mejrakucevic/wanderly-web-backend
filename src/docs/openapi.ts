@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
+import { aiChatRequest, aiPlanRequest } from '../validators/ai.validator.js';
 import { createCity, updateCity } from '../validators/city.validator.js';
 import { addItems, createChecklist, updateChecklist, updateItem } from '../validators/checklist.validator.js';
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
@@ -82,7 +83,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people', 'AI'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -288,6 +289,14 @@ export const openApiDocument = {
     '/api/diary-entries/{id}/photos/{photoId}': {
       parameters: [idParameter, { name: 'photoId', in: 'path', required: true, schema: { type: 'string' } }],
       delete: { tags: ['Diary'], summary: 'Remove a photo from your entry (its file is deleted too)', responses: { 204: { description: 'Removed' }, ...errors, 403: errorResponse('Only the author'), 404: errorResponse('Photo not found') } },
+    },
+    '/api/trips/{id}/ai/plan': {
+      parameters: [idParameter],
+      post: { tags: ['AI'], summary: 'Suggested plan items from Google Gemini (owner and editors). Saves nothing: add the picked ones with POST /api/activities', requestBody: body(aiPlanRequest, { wishes: 'Museums, cheap food, a day trip to the coast' }), responses: { 200: ok('{ summary, items: [{ category, title, description, activity_date, start_time, cost }] }'), ...errors, 404: errorResponse('Trip not found'), 429: errorResponse('AI free limit, or more than 10 AI requests a minute'), 502: errorResponse('AI not reachable'), 503: errorResponse('AI busy or not set up (GEMINI_API_KEY)') } },
+    },
+    '/api/trips/{id}/ai/chat': {
+      parameters: [idParameter],
+      post: { tags: ['AI'], summary: 'Ask the trip assistant (any member). The browser keeps the history; proposals only for editors and the owner', requestBody: body(aiChatRequest, { messages: [{ role: 'user', content: 'What can we do on a rainy afternoon?' }] }), responses: { 200: ok('{ reply, proposals: [plan items] }'), ...errors, 404: errorResponse('Trip not found'), 429: errorResponse('AI free limit, or more than 10 AI requests a minute'), 502: errorResponse('AI not reachable'), 503: errorResponse('AI busy or not set up (GEMINI_API_KEY)') } },
     },
     '/api/feed': {
       get: { tags: ['Feed and people'], summary: 'Diary entries their authors made public and posted (in_feed), newest first, with author name and photo; never emails or trips', parameters: [

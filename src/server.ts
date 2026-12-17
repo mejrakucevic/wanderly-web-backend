@@ -1,8 +1,11 @@
 import { createApp } from './app.js';
 import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { loadEnv } from './config/env.js';
+import { configureAi, geminiProvider } from './services/ai/provider.js';
 
-const { mongoUri, auth, port, host, allowedOrigins } = loadEnv();
+const { mongoUri, auth, port, host, allowedOrigins, gemini } = loadEnv();
+// AI features (Google Gemini); without GEMINI_API_KEY they answer 503 and everything else works.
+if (gemini) configureAi(geminiProvider(gemini.apiKey, gemini.model));
 
 try {
   await connectDatabase(mongoUri);

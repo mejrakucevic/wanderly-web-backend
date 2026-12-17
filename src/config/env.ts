@@ -9,6 +9,9 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default('0.0.0.0'),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
+  // Google Gemini for the AI trip planner and chat; without a key those two endpoints answer 503.
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_MODEL: z.string().regex(/^[a-z0-9.-]+$/).default('gemini-3.5-flash-lite'),
 });
 
 /** Reads and checks .env values. The server refuses to start with a wrong configuration. */
@@ -24,6 +27,7 @@ export function loadEnv() {
     auth: { jwtSecret: env.data.JWT_SECRET, jwtExpiresIn: env.data.JWT_EXPIRES_IN },
     port: env.data.PORT,
     host: env.data.HOST,
+    gemini: env.data.GEMINI_API_KEY ? { apiKey: env.data.GEMINI_API_KEY, model: env.data.GEMINI_MODEL } : null,
     allowedOrigins: env.data.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
   };
 }

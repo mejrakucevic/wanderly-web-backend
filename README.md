@@ -130,6 +130,8 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | POST | `/api/cities` | Add a city from the search: `{ place_id, name, country_code, region?, latitude, longitude, status?, visited_at? }`; 409 if already listed |
 | PATCH | `/api/cities/:id` | Change `status` or `visited_at` (moving to the wishlist clears the date) |
 | DELETE | `/api/cities/:id` | Remove a city |
+| POST | `/api/trips/:id/ai/plan` | AI plan suggestions `{ wishes? }` → `{ summary, items }` (owner and editors; saves nothing) |
+| POST | `/api/trips/:id/ai/chat` | Ask the trip assistant `{ messages }` → `{ reply, proposals }` (any member; proposals for editors and the owner) |
 | GET | `/api/feed?limit=20&before=&author=` | The Wanderly feed: entries their authors posted (`in_feed`), newest first |
 | GET | `/api/people?q=ana` | Find people who have posted, by name or @username |
 | GET | `/api/people/:id` | A person's public profile: name, photo, bio, number of posts |
@@ -252,6 +254,18 @@ Files are stored privately in **MongoDB GridFS**, one GridFS bucket per kind of 
 - **Diary photos:** `/api/diary-entries/:id/photos`. Only the author adds or removes them, at most 10 per entry, using their own files of the entry's trip. Anyone who can read the entry sees its photos (a private entry's photos stay with its author).
 - **Who sees a file:** the uploader always; others only the trip's cover and photos of entries shared with the trip. Every file is read through a short-lived signed link.
 - **Clean-up:** removing a photo, deleting an entry, deleting the trip or deleting the account deletes the files as well.
+
+### AI trip planner and chat
+
+Ported from the app (backend `3a89fa4`, `ac7c3f3`). Uses Google Gemini through `@google/genai` on the free tier.
+
+- **Setup:** put a key from https://aistudio.google.com/apikey in `.env` as `GEMINI_API_KEY` (never commit it). `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Without a key both endpoints answer 503 and everything else works.
+- **Model call** (`services/ai/provider.ts`, the only place that talks to Gemini; tests swap in a fake with `configureAi`): structured JSON output (`responseJsonSchema`), `thinkingLevel: LOW`, a 40-second timeout and one retry on 500/503.
+- **Plan** (`POST /api/trips/:id/ai/plan`, owner and editors): `{ wishes? }` (at most 1000 characters) → `{ summary, items }`, 2 or 3 a day, at most 21.
+- **Chat** (`POST /api/trips/:id/ai/chat`, any member): `{ messages: [{ role: user | assistant, content }] }`, 1–20 messages of at most 2000 characters, the last one the user's → `{ reply, proposals }`. Viewers get answers but no proposals. The browser keeps the history; the server stores nothing.
+- **Checked answers:** every suggestion has an allowed category, a date inside the trip, a valid HH:MM time or null, and a cost between 0 and 10,000,000 rounded to cents or null; sorted by date and time. The AI only suggests: picked items are added through `POST /api/activities`, so its rules still apply.
+- **Privacy:** the model gets only the trip's title, destination, dates, currency, budget, notes, plan and spending totals. Never emails, user IDs or names.
+- **Errors in plain English:** 429 "The AI has reached its free limit for now…", 503 "The AI is very busy right now…", 503 "not set up correctly" for a bad key, 502 when it can't be reached. At most 10 AI requests a minute per user.
 
 ### Feed and people (website only for now)
 

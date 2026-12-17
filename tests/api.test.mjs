@@ -57,7 +57,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 88); // 87 API routes + /health
+      assert.equal(operations.length, 90); // 89 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -551,6 +551,89 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       // Only the author changes it.
       assert.equal((await as(asBen, `/api/diary-entries/${post.data.id}`, 'PATCH', { in_feed: false })).status, 404);
       await Promise.all([ana, ben].map((user) => request('/api/auth/account', { as: tokenFor(user), method: 'DELETE', body: { password: 'x' } })));
+    });
+    await t.test('AI planner and chat: roles, trip-only context, checked suggestions, clear errors', async () => {
+      const { configureAi } = await import('../dist/services/ai/provider.js');
+      const { ApiError } = await import('../dist/utils/api-error.js');
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `ai-${user.id}`, expiresIn: '1h' });
+      const [bobAi, carolAi, daveAi] = await Promise.all(['ai-bob', 'ai-carol', 'ai-dave'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const aliceId = (await request('/api/me')).data.id;
+      const trip = (await post('/api/trips', { title: 'AI trip', destination: 'Rome', start_date: '2027-06-01', end_date: '2027-06-03', currency: 'EUR' })).data;
+      await TripMember.create([{ trip_id: trip.id, user_id: bobAi.id, role: 'editor', added_by: aliceId }, { trip_id: trip.id, user_id: carolAi.id, role: 'viewer', added_by: aliceId }]);
+      await post('/api/activities', { trip_id: trip.id, category: 'stay', title: 'Hotel Roma', activity_date: '2027-06-01' });
+      const plan = (wishes, as = token) => request(`/api/trips/${trip.id}/ai/plan`, { as, method: 'POST', body: wishes ? { wishes } : {} });
+      const ask = (messages, as = token) => request(`/api/trips/${trip.id}/ai/chat`, { as, method: 'POST', body: { messages } });
+
+      configureAi(null);
+      assert.equal((await plan()).status, 503); // no GEMINI_API_KEY: AI is off, everything else works
+
+      const calls = [];
+      let answer = {};
+      configureAi(async (req) => { calls.push(req); return typeof answer === 'function' ? answer() : answer; });
+      answer = {
+        summary: 'Three days of Rome.',
+        items: [
+          { category: 'activity', title: 'Colosseum', description: 'Book ahead.', activity_date: '2027-06-02', start_time: '09:00', estimated_cost: 18 },
+          { category: 'food', title: 'Trastevere dinner', description: '', activity_date: '2027-06-01', start_time: '', estimated_cost: 0 },
+          { category: 'activity', title: 'Too late', description: '', activity_date: '2027-06-09', start_time: '10:00', estimated_cost: 5 },
+          { category: 'party', title: 'Bad category', description: '', activity_date: '2027-06-02', start_time: '', estimated_cost: 0 },
+          { category: 'activity', title: '  ', description: '', activity_date: '2027-06-02', start_time: '', estimated_cost: 0 },
+          { category: 'activity', title: 'Bad time', description: '', activity_date: '2027-06-03', start_time: '25:99', estimated_cost: -3 },
+          'nonsense',
+        ],
+      };
+      const suggested = await plan('museums and pasta');
+      assert.equal(suggested.status, 200);
+      assert.equal(suggested.data.summary, 'Three days of Rome.');
+      assert.deepEqual(suggested.data.items.map((item) => item.title), ['Trastevere dinner', 'Colosseum', 'Bad time']);
+      assert.deepEqual(suggested.data.items[1], { category: 'activity', title: 'Colosseum', description: 'Book ahead.', activity_date: '2027-06-02', start_time: '09:00', cost: 18 });
+      assert.equal(suggested.data.items[2].start_time, null);
+      assert.equal(suggested.data.items[2].cost, null);
+      // The model sees the trip and its plan, never emails or user IDs.
+      const sent = JSON.stringify(calls.at(-1));
+      assert.match(sent, /Rome/);
+      assert.match(sent, /Hotel Roma/);
+      assert.match(sent, /museums and pasta/);
+      for (const secret of [aliceId, bobAi.id, carolAi.id, 'alice@example.com', 'ai-bob', trip.id]) assert.equal(sent.includes(secret), false, secret);
+      // Suggestions fit the normal plan endpoint as they are.
+      assert.equal((await post('/api/activities', { trip_id: trip.id, ...suggested.data.items[1] })).status, 201);
+
+      assert.equal((await plan(undefined, tokenFor(bobAi))).status, 200);
+      assert.equal((await plan(undefined, tokenFor(carolAi))).status, 403); // viewers can't plan
+      assert.equal((await plan(undefined, tokenFor(daveAi))).status, 404); // outsiders don't see the trip
+      assert.equal((await plan('x'.repeat(1001))).status, 400);
+
+      answer = { reply: 'Try the Pantheon at 9.', proposals: [{ category: 'activity', title: 'Pantheon', description: '', activity_date: '2027-06-03', start_time: '09:00', estimated_cost: 5 }] };
+      const chat = await ask([{ role: 'user', content: 'What else?' }, { role: 'assistant', content: 'Ask me.' }, { role: 'user', content: 'Morning ideas?' }]);
+      assert.equal(chat.status, 200);
+      assert.equal(chat.data.reply, 'Try the Pantheon at 9.');
+      assert.equal(chat.data.proposals.length, 1);
+      assert.deepEqual(calls.at(-1).turns.map((turn) => turn.role), ['user', 'model', 'user']);
+      const viewer = await ask([{ role: 'user', content: 'Ideas?' }], tokenFor(carolAi));
+      assert.equal(viewer.status, 200);
+      assert.deepEqual(viewer.data.proposals, []); // viewers get answers, not plan items
+      assert.equal((await ask([{ role: 'user', content: 'Hi' }], tokenFor(daveAi))).status, 404);
+      assert.equal((await ask([{ role: 'assistant', content: 'Hi' }])).status, 400);
+      assert.equal((await ask([])).status, 400);
+
+      answer = { reply: '', proposals: 'nope' };
+      const empty = await ask([{ role: 'user', content: 'Hi' }], tokenFor(bobAi));
+      assert.equal(empty.status, 200);
+      assert.ok(empty.data.reply.length > 0);
+      assert.deepEqual(empty.data.proposals, []);
+
+      answer = () => { throw new ApiError(429, 'The AI has reached its free limit for now. Please try again in a minute.'); };
+      const limited = await ask([{ role: 'user', content: 'Hi' }], tokenFor(bobAi));
+      assert.equal(limited.status, 429);
+      assert.match(limited.data.error, /free limit/);
+
+      // Ten AI requests a minute per person (Alice has used 6).
+      answer = { reply: 'ok', proposals: [] };
+      const statuses = [];
+      for (let i = 0; i < 5; i++) statuses.push((await ask([{ role: 'user', content: 'Hi' }])).status);
+      assert.deepEqual(statuses, [200, 200, 200, 200, 429]);
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204); // keep Alice's other tests unchanged
+      configureAi(null);
     });
     await t.test('trip photos: cover and diary photos stay in the uploader’s folder of the trip, read through signed links', async () => {
       const { fileExists } = await import('../dist/services/storage.service.js');
