@@ -57,7 +57,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 90); // 89 API routes + /health
+      assert.equal(operations.length, 95); // 94 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -634,6 +634,94 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.deepEqual(statuses, [200, 200, 200, 200, 429]);
       assert.equal((await del(`/api/trips/${trip.id}`)).status, 204); // keep Alice's other tests unchanged
       configureAi(null);
+    });
+    await t.test('time capsules: sealed for everyone, the author too, on every path until the day', async () => {
+      const { fileExists } = await import('../dist/services/storage.service.js');
+      const { TripCapsule } = await import('../dist/models/index.js');
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `cap-${user.id}`, expiresIn: '1h' });
+      const [bobCap, carolCap, daveCap] = await Promise.all(['cap-bob', 'cap-carol', 'cap-dave'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const asBob = tokenFor(bobCap), asCarol = tokenFor(carolCap), asDave = tokenFor(daveCap);
+      const aliceId = (await request('/api/me')).data.id;
+      const trip = (await post('/api/trips', { title: 'Capsule trip', destination: 'Mostar', start_date: '2026-06-01', end_date: '2026-06-05' })).data;
+      await TripMember.create([{ trip_id: trip.id, user_id: bobCap.id, role: 'viewer', added_by: aliceId }, { trip_id: trip.id, user_id: carolCap.id, role: 'viewer', added_by: aliceId }]);
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(80, 7)]);
+      const upload = async (as) => (await (await fetch(`${base}/api/storage/trip-photos?trip_id=${trip.id}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${as}` }, body: jpeg })).json()).path;
+      const day = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+      const inYears = (years, extraDays = 0) => { const d = new Date(); d.setUTCFullYear(d.getUTCFullYear() + years); d.setUTCDate(d.getUTCDate() + extraDays); return d.toISOString().slice(0, 10); };
+      const capsules = `/api/trips/${trip.id}/capsules`;
+      const list = async (as = token) => (await request(capsules, { as })).data;
+
+      // Dates: from tomorrow up to 10 years ahead; a message or a photo is needed.
+      assert.equal((await post(capsules, { title: 'Now', opens_on: day(0), message: 'Hi' })).status, 400);
+      assert.equal((await post(capsules, { title: 'Too far', opens_on: inYears(10, 1), message: 'Hi' })).status, 400);
+      assert.equal((await post(capsules, { title: 'Empty', opens_on: day(1) })).status, 400);
+      assert.equal((await post(capsules, { title: '', opens_on: day(1), message: 'Hi' })).status, 400);
+      assert.equal((await request(capsules, { as: asDave, method: 'POST', body: { title: 'Outsider', opens_on: day(1), message: 'Hi' } })).status, 404);
+      assert.equal((await request(capsules, { as: asDave })).status, 404);
+
+      // Bob (a viewer) starts one with a message and a photo; Alice adds hers.
+      const bobPhoto = await upload(asBob);
+      const created = await request(capsules, { as: asBob, method: 'POST', body: { title: 'To our future selves', opens_on: inYears(10), message: 'Bob was here', photo_path: bobPhoto } });
+      assert.equal(created.status, 201);
+      const notes = `${capsules}/${created.data.id}/notes`;
+      assert.equal((await post(notes, { message: 'Alice too' })).status, 201);
+      assert.equal((await post(notes, { message: 'Again' })).status, 409); // one each
+      assert.equal((await request(notes, { as: asCarol, method: 'POST', body: { photo_path: bobPhoto } })).status, 400); // not her file
+
+      // Sealed: nobody sees a message or a photo, Bob included.
+      for (const as of [token, asBob, asCarol]) {
+        const [capsule] = await list(as);
+        assert.equal(capsule.is_open, false);
+        assert.equal(capsule.notes, null);
+        assert.deepEqual(capsule.authors.map((a) => a.user_id), [bobCap.id, aliceId]);
+        const text = JSON.stringify(capsule);
+        for (const secret of ['Bob was here', 'Alice too', bobPhoto, 'photo']) assert.ok(!text.includes(secret), secret);
+      }
+      assert.deepEqual((await list(asBob))[0].i_added, true);
+      assert.deepEqual((await list(asCarol))[0].i_added, false);
+      // ...nor through a cover, a diary photo, the storage route or the data export.
+      const bobEntry = (await request('/api/diary-entries', { as: asBob, method: 'POST', body: { trip_id: trip.id, title: 'Day one', visibility: 'public', in_feed: true } })).data;
+      assert.equal((await request(`/api/diary-entries/${bobEntry.id}/photos`, { as: asBob, method: 'POST', body: { storage_path: bobPhoto } })).status, 400);
+      assert.equal((await fetch(`${base}/api/storage/trip-photos/${bobPhoto}`, { method: 'DELETE', headers: { Authorization: `Bearer ${asBob}` } })).status, 409);
+      const alicePhoto = await upload(token);
+      await request(`${capsules}/${created.data.id}/notes`, { method: 'DELETE' });
+      assert.equal((await post(notes, { message: 'Alice too', photo_path: alicePhoto })).status, 201);
+      assert.equal((await patch(`/api/trips/${trip.id}`, { cover_image_path: alicePhoto })).status, 400);
+      const exported = JSON.stringify((await request('/api/me/export')).data);
+      assert.ok(!exported.includes('Alice too') && !exported.includes(alicePhoto));
+      assert.match(exported, /"sealed":true/);
+      const feed = JSON.stringify((await request('/api/feed')).data);
+      assert.ok(!feed.includes(bobPhoto) && !feed.includes('Bob was here'));
+
+      // Taking my message out while sealed deletes its photo; only the starter or the owner deletes a capsule.
+      const carolPhoto = await upload(asCarol);
+      assert.equal((await request(notes, { as: asCarol, method: 'POST', body: { photo_path: carolPhoto } })).status, 201);
+      assert.equal((await request(notes, { as: asCarol, method: 'DELETE' })).status, 204);
+      assert.equal(await fileExists('trip-photos', carolPhoto), false);
+      assert.equal((await request(notes, { as: asCarol, method: 'DELETE' })).status, 404);
+      assert.equal((await request(`${capsules}/${created.data.id}`, { as: asCarol, method: 'DELETE' })).status, 403);
+      assert.equal((await list(asCarol))[0].can_delete, false);
+      assert.equal((await list(asBob))[0].can_delete, true);
+      assert.equal((await list())[0].can_delete, true); // the owner
+
+      // On its day (UTC) it opens for everyone in the trip; then it can't be changed.
+      await TripCapsule.updateOne({ _id: created.data.id }, { $set: { opens_on: day(0) } });
+      const [open] = await list(asCarol);
+      assert.equal(open.is_open, true);
+      assert.deepEqual(open.notes.map((n) => [n.message, n.has_photo]), [['Bob was here', true], ['Alice too', true]]);
+      assert.equal((await fetch(`${base}${open.notes[0].photo_url}`)).status, 200);
+      assert.equal((await request(notes, { as: asCarol, method: 'POST', body: { message: 'Late' } })).status, 409);
+      assert.equal((await request(notes, { as: asBob, method: 'DELETE' })).status, 409);
+      assert.match(JSON.stringify((await request('/api/me/export')).data), /Alice too/);
+
+      // Leaving the trip takes my messages and photos out; deleting the capsule takes everything.
+      assert.equal((await request(`/api/trips/${trip.id}/members/${bobCap.id}`, { as: asBob, method: 'DELETE' })).status, 204);
+      assert.deepEqual((await list())[0].notes.map((n) => n.message), ['Alice too']);
+      assert.equal(await fileExists('trip-photos', bobPhoto), false);
+      assert.equal((await del(`${capsules}/${created.data.id}`)).status, 204);
+      assert.equal(await fileExists('trip-photos', alicePhoto), false);
+      assert.deepEqual(await list(), []);
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
     });
     await t.test('trip photos: cover and diary photos stay in the uploader’s folder of the trip, read through signed links', async () => {
       const { fileExists } = await import('../dist/services/storage.service.js');

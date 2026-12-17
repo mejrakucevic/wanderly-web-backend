@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { DiaryPhoto, Trip } from '../models/index.js';
+import { CapsuleNote, DiaryPhoto, Trip } from '../models/index.js';
 import { requireTripRole } from '../services/access.service.js';
 import { BUCKETS, checkSignature, deleteFile, fileExists, openFile, saveImage, uploaderOf, type BucketName } from '../services/storage.service.js';
 import type { AuthResponse } from '../types/api.js';
@@ -57,9 +57,9 @@ export async function remove(req: Request, res: AuthResponse) {
   const path = pathOf(req);
   if (uploaderOf(name, path) !== res.locals.userId || !(await fileExists(name, path))) throw new ApiError(404, 'File not found.');
   const inUse = name === 'trip-photos'
-    ? await Trip.exists({ cover_image_path: path }) || await DiaryPhoto.exists({ storage_path: path })
+    ? await Trip.exists({ cover_image_path: path }) || await DiaryPhoto.exists({ storage_path: path }) || await CapsuleNote.exists({ photo_path: path })
     : null;
-  if (inUse) throw new ApiError(409, 'This photo is still in use. Remove it from the trip or entry first.');
+  if (inUse) throw new ApiError(409, 'This photo is still in use. Remove it from the trip, entry or time capsule first.');
   await deleteFile(name, path);
   res.sendStatus(204);
 }

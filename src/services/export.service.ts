@@ -1,3 +1,4 @@
+import { exportNotesOf } from './capsule.service.js';
 import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, Trip, TripMember, User } from '../models/index.js';
 
 /**
@@ -20,6 +21,8 @@ export async function exportUserData(userId: string) {
     Checklist.find(owned).sort({ created_at: 1 }),
     City.find(owned).sort({ country_code: 1, name: 1 }),
   ]);
+  // Sealed capsule messages are not readable before their day, not even in an export.
+  const capsuleMessages = await exportNotesOf(userId);
   return {
     exported_at: new Date().toISOString(),
     account: user ? { id: user.id as string, email: user.email, created_at: user.get('created_at') } : null,
@@ -33,5 +36,6 @@ export async function exportUserData(userId: string) {
     locations,
     checklists,
     cities,
+    time_capsule_messages: capsuleMessages,
   };
 }

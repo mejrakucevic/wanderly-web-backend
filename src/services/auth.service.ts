@@ -1,7 +1,8 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
-import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripInvite, TripMember, User } from '../models/index.js';
+import { deleteCapsuleRows, deleteNotesOf } from './capsule.service.js';
+import { Activity, Checklist, City, Country, DiaryEntry, Expense, Location, Profile, RevokedToken, ShareLink, Trip, TripCapsule, TripInvite, TripMember, User } from '../models/index.js';
 import type { AuthConfig, AuthContext } from '../types/api.js';
 import { ApiError } from '../utils/api-error.js';
 import { forgetUser } from './checklist.service.js';
@@ -100,6 +101,10 @@ export async function deleteAccount(userId: string, password: string) {
   const ownedTrips = { trip_id: { $in: ownedTripIds } };
   // Photos: everything in my trips, and my own diary photos in other people's trips.
   await deletePhotosOf(await DiaryEntry.find({ $or: [ownedTrips, { user_id: userId }] }).distinct('_id'));
+  // Time capsules: all of those in my trips, and my messages in other people's capsules.
+  await deleteCapsuleRows({ trip_id: { $in: ownedTripIds } });
+  await deleteNotesOf(userId);
+  await TripCapsule.updateMany({ created_by: userId }, { $set: { created_by: null } });
   await Promise.all([...ownedTripIds.map((id) => deleteTripFiles(String(id))), deleteFolder('trip-photos', userId)]);
   const owned = { user_id: userId };
   await Promise.all([

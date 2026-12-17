@@ -132,6 +132,9 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | DELETE | `/api/cities/:id` | Remove a city |
 | POST | `/api/trips/:id/ai/plan` | AI plan suggestions `{ wishes? }` → `{ summary, items }` (owner and editors; saves nothing) |
 | POST | `/api/trips/:id/ai/chat` | Ask the trip assistant `{ messages }` → `{ reply, proposals }` (any member; proposals for editors and the owner) |
+| GET / POST | `/api/trips/:id/capsules` | Time capsules of a trip / start one with my message `{ title, opens_on, message?, photo_path? }` |
+| DELETE | `/api/trips/:id/capsules/:capsuleId` | Delete a capsule with everything in it (whoever started it, or the owner) |
+| POST / DELETE | `/api/trips/:id/capsules/:capsuleId/notes` | Seal my message `{ message?, photo_path? }` / take it out (while sealed) |
 | GET | `/api/feed?limit=20&before=&author=` | The Wanderly feed: entries their authors posted (`in_feed`), newest first |
 | GET | `/api/people?q=ana` | Find people who have posted, by name or @username |
 | GET | `/api/people/:id` | A person's public profile: name, photo, bio, number of posts |
@@ -266,6 +269,18 @@ Ported from the app (backend `3a89fa4`, `ac7c3f3`). Uses Google Gemini through `
 - **Checked answers:** every suggestion has an allowed category, a date inside the trip, a valid HH:MM time or null, and a cost between 0 and 10,000,000 rounded to cents or null; sorted by date and time. The AI only suggests: picked items are added through `POST /api/activities`, so its rules still apply.
 - **Privacy:** the model gets only the trip's title, destination, dates, currency, budget, notes, plan and spending totals. Never emails, user IDs or names.
 - **Errors in plain English:** 429 "The AI has reached its free limit for now…", 503 "The AI is very busy right now…", 503 "not set up correctly" for a bad key, 502 when it can't be reached. At most 10 AI requests a minute per user.
+### Time capsules
+
+Ported from the app (backend `24b1f99`). Messages, each with an optional photo, that a trip's travellers seal until a date.
+
+- **Who:** everyone in the trip (viewers too) can start a capsule or add **one** message to it (a message of up to 2000 characters, a photo, or both). The photo is a normal trip photo from your own folder of the trip that is not used anywhere else.
+- **Sealed for everyone:** until the opening day nobody can read the messages or see the photos, **the author included**. People in the trip see the title, the opening date and who has added something. This holds on every path:
+  - `GET …/capsules` returns `notes: null` while sealed;
+  - no link is ever signed for a sealed photo, and such a photo can't be used as a cover or diary photo (which would get it a link) or be deleted through the storage route;
+  - the data export lists sealed messages only as `sealed: true`, without text or photo;
+  - the feed and share links never include capsules.
+- **Dates:** `opens_on` from tomorrow up to 10 years ahead. A capsule opens at the start of that day, counted in UTC. Once open, messages can no longer be added or taken out.
+- **Deleting:** whoever started a capsule, or the trip owner, can delete it with all its messages and photos. Taking your message out (while sealed) deletes its photo. Leaving the trip, or deleting the account, removes that person's messages and photos; deleting the trip removes its capsules.
 
 ### Feed and people (website only for now)
 

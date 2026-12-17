@@ -3,6 +3,7 @@ import { ApiError } from '../utils/api-error.js';
 import { createSecretToken, hashSecretToken as hashToken } from '../utils/secret-token.js';
 import type { CreateInvite } from '../validators/member.validator.js';
 import { getTripAccess, requireTripRole, withRole } from './access.service.js';
+import { deleteNotesOf } from './capsule.service.js';
 import { forgetMember } from './checklist.service.js';
 
 const INVALID_INVITE = 'This invite link is invalid or has expired.';
@@ -40,6 +41,7 @@ export async function removeMember(userId: string, tripId: string, memberId: str
   const { deletedCount } = await TripMember.deleteOne({ trip_id: trip._id, user_id: memberId });
   if (!deletedCount) throw new ApiError(404, 'Member not found.');
   await forgetMember(trip._id, memberId);
+  await deleteNotesOf(memberId, trip._id); // their time capsule messages and photos leave with them
 }
 
 /**

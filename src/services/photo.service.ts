@@ -1,5 +1,5 @@
 import type { Types } from 'mongoose';
-import { DiaryEntry, DiaryPhoto } from '../models/index.js';
+import { CapsuleNote, DiaryEntry, DiaryPhoto } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
 import { getEntry } from './diary.service.js';
 import { deleteFile, fileExists, isTripPhotoPath, signedUrl } from './storage.service.js';
@@ -28,6 +28,8 @@ async function ownEntry(userId: string, entryId: string) {
 export async function addPhoto(userId: string, entryId: string, storagePath: string) {
   const entry = await ownEntry(userId, entryId);
   if (!isTripPhotoPath(storagePath, String(entry.trip_id), userId) || !(await fileExists('trip-photos', storagePath))) throw new ApiError(400, NOT_YOURS);
+  // A time capsule photo stays sealed: it can't get a link through a diary entry.
+  if (await CapsuleNote.exists({ photo_path: storagePath })) throw new ApiError(400, NOT_YOURS);
   const existing = await DiaryPhoto.find({ entry_id: entryId }).select('sort_order').lean();
   if (existing.length >= MAX_PHOTOS_PER_ENTRY) throw new ApiError(400, `An entry can have at most ${MAX_PHOTOS_PER_ENTRY} photos.`);
   const photo = await DiaryPhoto.create({

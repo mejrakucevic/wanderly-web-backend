@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createActivity, updateActivity } from '../validators/activity.validator.js';
 import { aiChatRequest, aiPlanRequest } from '../validators/ai.validator.js';
+import { capsuleNote, createCapsule } from '../validators/capsule.validator.js';
 import { createCity, updateCity } from '../validators/city.validator.js';
 import { addItems, createChecklist, updateChecklist, updateItem } from '../validators/checklist.validator.js';
 import { changePassword, deleteAccount, login, register } from '../validators/auth.validator.js';
@@ -83,7 +84,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people', 'AI'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people', 'AI', 'Time capsules'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -297,6 +298,20 @@ export const openApiDocument = {
     '/api/trips/{id}/ai/chat': {
       parameters: [idParameter],
       post: { tags: ['AI'], summary: 'Ask the trip assistant (any member). The browser keeps the history; proposals only for editors and the owner', requestBody: body(aiChatRequest, { messages: [{ role: 'user', content: 'What can we do on a rainy afternoon?' }] }), responses: { 200: ok('{ reply, proposals: [plan items] }'), ...errors, 404: errorResponse('Trip not found'), 429: errorResponse('AI free limit, or more than 10 AI requests a minute'), 502: errorResponse('AI not reachable'), 503: errorResponse('AI busy or not set up (GEMINI_API_KEY)') } },
+    },
+    '/api/trips/{id}/capsules': {
+      parameters: [idParameter],
+      get: { tags: ['Time capsules'], summary: "The trip's capsules (any member). notes is null while sealed, for everyone, the author too", responses: { 200: ok('[{ id, title, opens_on, is_open, can_delete, i_added, authors: [{ user_id, name }], notes: null | [{ id, user_id, name, message, has_photo, photo_url, created_at }] }]'), ...errors, 404: errorResponse('Trip not found') } },
+      post: { tags: ['Time capsules'], summary: 'Start a capsule with my message (any member, viewers too). opens_on: from tomorrow up to 10 years ahead (UTC)', requestBody: body(createCapsule, { title: 'To our future selves', opens_on: '2027-12-12', message: 'What made you laugh today?' }), responses: { 201: ok('{ id }'), ...errors, 404: errorResponse('Trip not found') } },
+    },
+    '/api/trips/{id}/capsules/{capsuleId}': {
+      parameters: [idParameter, { name: 'capsuleId', in: 'path', required: true, schema: { type: 'string' } }],
+      delete: { tags: ['Time capsules'], summary: 'Delete a capsule with all its messages and photos (whoever started it, or the trip owner)', responses: { 204: { description: 'Deleted' }, ...errors, 403: errorResponse('Not allowed'), 404: errorResponse('Time capsule not found.') } },
+    },
+    '/api/trips/{id}/capsules/{capsuleId}/notes': {
+      parameters: [idParameter, { name: 'capsuleId', in: 'path', required: true, schema: { type: 'string' } }],
+      post: { tags: ['Time capsules'], summary: 'Seal my message (one per person; a message or a photo)', requestBody: body(capsuleNote, { message: 'See you in a year!' }), responses: { 201: ok('{ id }'), ...errors, 404: errorResponse('Time capsule not found.'), 409: errorResponse('Already sealed one, or the capsule is open') } },
+      delete: { tags: ['Time capsules'], summary: 'Take my message (and its photo) out, only while sealed', responses: { 204: { description: 'Removed' }, ...errors, 404: errorResponse('Message not found.'), 409: errorResponse('This capsule is already open.') } },
     },
     '/api/feed': {
       get: { tags: ['Feed and people'], summary: 'Diary entries their authors made public and posted (in_feed), newest first, with author name and photo; never emails or trips', parameters: [

@@ -1,4 +1,5 @@
-import { Activity, Checklist, DiaryEntry, DiaryPhoto, Expense, ShareLink, Trip, TripInvite, TripMember } from '../models/index.js';
+import { deleteCapsuleRows } from './capsule.service.js';
+import { Activity, CapsuleNote, Checklist, DiaryEntry, DiaryPhoto, Expense, ShareLink, Trip, TripInvite, TripMember } from '../models/index.js';
 import { ApiError } from '../utils/api-error.js';
 import type { Page } from '../validators/common.validator.js';
 import type { CreateTrip, UpdateTrip } from '../validators/trip.validator.js';
@@ -38,7 +39,8 @@ export async function createTrip(userId: string, input: CreateTrip) {
 export async function updateTrip(userId: string, id: string, input: UpdateTrip) {
   const { trip: existing } = await requireTripRole(userId, id, 'owner');
   checkDateOrder(input.start_date ?? existing.start_date, input.end_date ?? existing.end_date);
-  if (input.cover_image_path && (!isTripPhotoPath(input.cover_image_path, id, userId) || !(await fileExists('trip-photos', input.cover_image_path)))) {
+  if (input.cover_image_path && (!isTripPhotoPath(input.cover_image_path, id, userId) || !(await fileExists('trip-photos', input.cover_image_path))
+    || await CapsuleNote.exists({ photo_path: input.cover_image_path }))) { // a time capsule photo stays sealed
     throw new ApiError(400, 'The cover must be a photo in your own folder of this trip.');
   }
   const currencyChanged = input.currency !== undefined && input.currency !== existing.currency;
@@ -61,6 +63,7 @@ export async function deleteTrip(userId: string, id: string) {
   await Trip.deleteOne({ _id: trip._id });
   const linked = { trip_id: trip._id };
   await deleteTripPhotoRows(trip._id);
+  await deleteCapsuleRows({ trip_id: trip._id });
   await deleteTripFiles(String(trip._id));
   await Promise.all([
     Activity.deleteMany(linked), Expense.deleteMany(linked), DiaryEntry.deleteMany(linked),
