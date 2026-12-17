@@ -432,6 +432,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       const { countryCodeOf } = await import('../dist/utils/country-names.js');
       const { isPhoto, coverSize } = await import('../dist/services/explore.service.js');
       assert.deepEqual(['Portugal', 'bosnia & herzegovina', 'Bosnia and Herzegovina', 'USA', 'Turkey', 'Türkiye', "Cote d'Ivoire", 'Lisbon'].map(countryCodeOf), ['PT', 'BA', 'BA', 'US', 'TR', 'TR', 'CI', null]);
+      assert.deepEqual(['France', 'Germany', 'Yemen', 'Vietnam', 'Myanmar (Burma)', 'Serbia'].map(countryCodeOf), ['FR', 'DE', 'YE', 'VN', 'MM', 'RS']); // not the old FX, DD, YD, VD, BU, CS
       assert.equal(isPhoto('https://upload.wikimedia.org/wikipedia/commons/thumb/4/41/Lisbon.jpg/330px-Lisbon.jpg'), true);
       assert.equal(isPhoto('https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/Flag_of_Portugal.svg/960px-Flag_of_Portugal.svg.png'), false);
       assert.equal(isPhoto('https://upload.wikimedia.org/wikipedia/commons/thumb/x/xx/Coat_of_arms_of_Lisbon.png/330px-Coat_of_arms_of_Lisbon.png'), false);
