@@ -333,6 +333,13 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       const duplicate = await post('/api/cities', city);
       assert.deepEqual([duplicate.status, duplicate.data.error], [409, 'This city is already on your list.']);
       assert.equal((await post('/api/cities', { ...city, place_id: '1855364' })).status, 400);
+      // Only a city the server's search found, in the country the search says: Mostar isn't in Hungary.
+      const wrongCountry = await post('/api/cities', { ...found.data[1], country_code: 'HU' });
+      assert.deepEqual([wrongCountry.status, wrongCountry.data.error], [400, `${found.data[1].name} is in Bosnia & Herzegovina, not in Hungary.`]);
+      assert.equal((await post('/api/cities', { ...city, place_id: 'N424242' })).data.error, 'Choose the city from the search results.');
+      const moved1 = await post('/api/cities', { ...found.data[1], latitude: 47.5, longitude: 19.04, name: 'Budapest', status: 'wishlist' });
+      assert.deepEqual([moved1.data.name, moved1.data.latitude], [found.data[1].name, found.data[1].latitude]); // name and position from the search
+      await del(`/api/cities/${moved1.data.id}`);
       assert.equal((await post('/api/cities', { ...city, place_id: 'N5', user_id: bob.id })).status, 400);
       const wish = await post('/api/cities', { ...found.data[1], status: 'wishlist', visited_at: '2026-07-02' });
       assert.equal(wish.data.visited_at, null); // a wishlist city has no visit date

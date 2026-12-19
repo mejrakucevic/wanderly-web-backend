@@ -211,6 +211,7 @@ The same as the app's cities (backend commit `961cf38` there):
   - Results are cached for a day, and each request times out after 8 s.
   - Only the search text and that point leave the server, with User-Agent `Wanderly/0.1 (student travel app)`.
 - **Two place searches:** `/api/places/search` keeps the app's path for cities. The website's older search for any place (hotels, museums, for plan items) is now `/api/places/lookup`. Both use the same Photon client and cache.
+- **Only real cities of that country:** `POST /api/cities` accepts only a city that the server's own city search returned (cached for a day), and takes its name, country and position from that search, not from the request. A city in another country is refused, e.g. "Belgrade is in Serbia, not in Hungary." (400), and anything else gets "Choose the city from the search results."
 - **Countries:** adding a visited city also marks its country as visited; the site does that, like the app.
 
 ### Explore
