@@ -57,7 +57,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.match(await page.text(), /swagger-ui/);
       const { openApiDocument } = await import('../dist/docs/openapi.js');
       const operations = Object.values(openApiDocument.paths).flatMap((item) => Object.keys(item).filter((key) => key !== 'parameters'));
-      assert.equal(operations.length, 95); // 94 API routes + /health
+      assert.equal(operations.length, 100); // 99 API routes + /health
       const tripBody = openApiDocument.paths['/api/trips'].post.requestBody.content['application/json'].schema;
       assert.deepEqual(tripBody.required.sort(), ['destination', 'end_date', 'start_date', 'title']);
       assert.equal(tripBody.additionalProperties, false);
@@ -539,7 +539,7 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       assert.equal((await request('/api/people?q=@ana_tr')).data.length, 1);
       assert.deepEqual((await request('/api/people?q=.*')).data, []); // text, not a pattern
       assert.equal((await request('/api/people?q=a')).status, 400);
-      assert.deepEqual((await request(`/api/people/${ana.id}`)).data, { id: ana.id, name: 'Ana Putnica', username: 'ana_trips', avatar_url: null, bio: 'Slow travel.', posts: 1 });
+      assert.deepEqual((await request(`/api/people/${ana.id}`)).data, { id: ana.id, name: 'Ana Putnica', username: 'ana_trips', avatar_url: null, private: false, relationship: 'none', request_id: null, limited: false, bio: 'Slow travel.', posts: 1, countries: [], trips_completed: 0 });
       assert.equal((await request('/api/people/nope')).status, 400);
 
       // Making it less than public, or taking it off, removes it; posting again keeps the first time.
@@ -558,6 +558,64 @@ test('HTTP API: JWT auth, ownership and input validation on MongoDB', async (t) 
       // Only the author changes it.
       assert.equal((await as(asBen, `/api/diary-entries/${post.data.id}`, 'PATCH', { in_feed: false })).status, 404);
       await Promise.all([ana, ben].map((user) => request('/api/auth/account', { as: tokenFor(user), method: 'DELETE', body: { password: 'x' } })));
+    });
+    await t.test('friends: requests and accepting, who can open a profile, private profiles show only name and photo', async () => {
+      const { Friendship } = await import('../dist/models/index.js');
+      const tokenFor = (user) => jwt.sign({ email: user.email, ver: 0 }, auth.jwtSecret, { subject: user.id, jwtid: `fr-${user.id}`, expiresIn: '1h' });
+      const [bea, cid, eva] = await Promise.all(['fr-bea', 'fr-cid', 'fr-eva'].map((name) => User.create({ email: `${name}@example.com`, password_hash: 'x' })));
+      const asBea = tokenFor(bea), asCid = tokenFor(cid), asEva = tokenFor(eva);
+      const aliceId = (await request('/api/me')).data.id;
+      const trip = (await post('/api/trips', { title: 'Friends trip', destination: 'Rome, Italy', start_date: '2026-05-01', end_date: '2026-05-04' })).data;
+      await TripMember.create([{ trip_id: trip.id, user_id: bea.id, role: 'viewer', added_by: aliceId }, { trip_id: trip.id, user_id: eva.id, role: 'viewer', added_by: aliceId }]);
+      await request('/api/profile', { as: asBea, method: 'PATCH', body: { full_name: 'Bea', bio: 'Mountains.' } });
+      await request('/api/countries', { as: asBea, method: 'POST', body: { country_code: 'IT', status: 'visited' } });
+
+      // Profiles open for people who share a trip; strangers who never posted stay hidden.
+      const beaProfile = (await request(`/api/people/${bea.id}`)).data;
+      assert.deepEqual([beaProfile.name, beaProfile.bio, beaProfile.countries, beaProfile.trips_completed, beaProfile.relationship, beaProfile.limited], ['Bea', 'Mountains.', ['IT'], 1, 'none', false]);
+      assert.equal((await request(`/api/people/${cid.id}`)).status, 404);
+      assert.equal((await post('/api/friends/requests', { user_id: cid.id })).status, 404); // can't reach a stranger
+      assert.equal((await post('/api/friends/requests', { user_id: aliceId })).status, 400); // not myself
+
+      // Request → the other person accepts.
+      const sent = await post('/api/friends/requests', { user_id: bea.id });
+      assert.deepEqual([sent.status, sent.data.status], [201, 'request_sent']);
+      assert.equal((await post('/api/friends/requests', { user_id: bea.id })).status, 409);
+      const beaFriends = (await request('/api/friends', { as: asBea })).data;
+      assert.deepEqual(beaFriends.incoming.map((r) => r.from.name), ['Alice Updated']); // her profile name, never her email
+      assert.ok(!JSON.stringify(beaFriends).includes('@example.com'));
+      assert.equal((await request(`/api/people/${aliceId}`, { as: asBea })).data.relationship, 'request_received');
+      assert.equal((await request(`/api/friends/requests/${sent.data.request_id}/accept`)).status, 404); // only Bea accepts
+      assert.equal((await request(`/api/friends/requests/${sent.data.request_id}/accept`, { as: asBea, method: 'POST' })).data.status, 'friends');
+      assert.deepEqual((await request('/api/friends')).data.friends.map((f) => f.name), ['Bea']);
+      assert.equal((await post('/api/friends/requests', { user_id: bea.id })).status, 409); // already friends
+
+      // Asking back someone who already asked me makes us friends at once.
+      const evaAsks = await request('/api/friends/requests', { as: asEva, method: 'POST', body: { user_id: bea.id } });
+      assert.equal(evaAsks.data.status, 'request_sent');
+      assert.equal((await request('/api/friends/requests', { as: asBea, method: 'POST', body: { user_id: eva.id } })).data.status, 'friends');
+      assert.equal((await request(`/api/friends/${eva.id}`, { as: asBea, method: 'DELETE' })).status, 204); // unfriend
+      assert.equal((await request(`/api/friends/${eva.id}`, { as: asBea, method: 'DELETE' })).status, 404);
+
+      // A private profile: friends see everything, others in the trip only the name and photo.
+      await request('/api/profile', { as: asBea, method: 'PATCH', body: { private: true } });
+      const seenByEva = (await request(`/api/people/${bea.id}`, { as: asEva })).data;
+      assert.deepEqual([seenByEva.name, seenByEva.limited, seenByEva.bio, seenByEva.countries, seenByEva.posts], ['Bea', true, null, null, null]);
+      assert.equal((await request(`/api/people/${bea.id}`)).data.bio, 'Mountains.'); // Alice is a friend
+      await request('/api/diary-entries', { as: asBea, method: 'POST', body: { trip_id: trip.id, title: 'Summit', visibility: 'public', in_feed: true } });
+      assert.deepEqual((await request(`/api/feed?author=${bea.id}`, { as: asEva })).data, []); // not on a private page
+      assert.equal((await request(`/api/feed?author=${bea.id}`)).data.length, 1);
+
+      // Declining, cancelling; account deletion removes everything of that person.
+      const evaAgain = (await request('/api/friends/requests', { as: asEva, method: 'POST', body: { user_id: bea.id } })).data;
+      assert.equal((await request(`/api/friends/requests/${evaAgain.request_id}`, { as: asBea, method: 'DELETE' })).status, 204); // declined
+      assert.equal((await request(`/api/friends/requests/${evaAgain.request_id}`, { as: asEva, method: 'DELETE' })).status, 404);
+      assert.equal((await request('/api/auth/account', { as: asBea, method: 'DELETE', body: { password: 'x' } })).status, 401); // wrong password
+      await User.deleteOne({ _id: bea.id });
+      await Friendship.deleteMany({ $or: [{ requester: bea.id }, { addressee: bea.id }] });
+      assert.equal(await Friendship.countDocuments({ $or: [{ requester: bea.id }, { addressee: bea.id }] }), 0);
+      assert.equal((await del(`/api/trips/${trip.id}`)).status, 204);
+      void asCid;
     });
     await t.test('AI planner and chat: roles, trip-only context, checked suggestions, clear errors', async () => {
       const { configureAi } = await import('../dist/services/ai/provider.js');

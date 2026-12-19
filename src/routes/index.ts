@@ -20,6 +20,7 @@ import placeRoutes from './place.routes.js';
 import profileRoutes from './profile.routes.js';
 import { publicRoutes } from './public.routes.js';
 import { feedRoutes, peopleRoutes } from './social.routes.js';
+import friendRoutes from './friend.routes.js';
 import { storageRoutes } from './storage.routes.js';
 import tripRoutes from './trip.routes.js';
 
@@ -63,5 +64,6 @@ export function apiRoutes(config: AuthConfig) {
   router.use('/profile', profileRoutes);
   router.use('/feed', feedRoutes);
   router.use('/people', peopleRoutes);
+  router.use('/friends', friendRoutes);
   return router;
 }

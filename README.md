@@ -135,6 +135,10 @@ Except for `/api/auth/register` and `/api/auth/login`, all `/api` endpoints requ
 | GET / POST | `/api/trips/:id/capsules` | Time capsules of a trip / start one with my message `{ title, opens_on, message?, photo_path? }` |
 | DELETE | `/api/trips/:id/capsules/:capsuleId` | Delete a capsule with everything in it (whoever started it, or the owner) |
 | POST / DELETE | `/api/trips/:id/capsules/:capsuleId/notes` | Seal my message `{ message?, photo_path? }` / take it out (while sealed) |
+| GET | `/api/friends` | My friends, requests I got and requests I sent |
+| POST | `/api/friends/requests` | Send a friend request `{ user_id }` (accepts theirs if they already asked) |
+| POST / DELETE | `/api/friends/requests/:id(/accept)` | Accept a request I got / decline or cancel one |
+| DELETE | `/api/friends/:userId` | Unfriend |
 | GET | `/api/feed?limit=20&before=&author=` | The Wanderly feed: entries their authors posted (`in_feed`), newest first |
 | GET | `/api/people?q=ana` | Find people who have posted, by name or @username |
 | GET | `/api/people/:id` | A person's public profile: name, photo, bio, number of posts |
@@ -282,6 +286,14 @@ Ported from the app (backend `24b1f99`). Messages, each with an optional photo, 
   - the feed and share links never include capsules.
 - **Dates:** `opens_on` from tomorrow up to 10 years ahead. A capsule opens at the start of that day, counted in UTC. Once open, messages can no longer be added or taken out.
 - **Deleting:** whoever started a capsule, or the trip owner, can delete it with all its messages and photos. Taking your message out (while sealed) deletes its photo. Leaving the trip, or deleting the account, removes that person's messages and photos; deleting the trip removes its capsules.
+
+### Friends and private profiles
+
+- **Requests:** `POST /api/friends/requests { user_id }` asks someone to be friends; they accept (`…/:id/accept`) or decline (`DELETE …/:id`), and the sender can cancel. If they had already asked me, asking back makes us friends at once. Only people I share a trip with, or whose profile I can open, can be asked (else 404); at most 30 requests an hour.
+- **Who can open a profile** (`GET /api/people/:id`): me, people I share a trip with, friends and people with a pending request, and people who posted to the feed. Everyone else gets 404.
+- **Private profiles:** `PATCH /api/profile { private: true }` (public by default). Non-friends then see only the name and photo (`limited: true`; bio, posts, visited countries and completed trips are null), and the person's posts aren't listed on their page (`/api/feed?author=` is empty); posts they put in the main feed stay there.
+- **Profile response:** `{ id, name, username, avatar_url, private, relationship (self, friends, request_sent, request_received, none), request_id, limited, bio, posts, countries, trips_completed }`. Emails are never shown.
+- Deleting the account deletes the person's requests and friendships.
 
 ### Feed and people (website only for now)
 

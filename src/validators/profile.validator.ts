@@ -6,5 +6,6 @@ export const updateProfile = z.strictObject({
   full_name: z.string().trim().max(150).nullable().optional(),
   avatar_path: z.string().max(1024).nullable().optional(),
   bio: z.string().max(2000).nullable().optional(),
+  private: z.boolean().optional(),
 }).refine(notEmpty, NOT_EMPTY_MESSAGE);
 export type UpdateProfile = z.infer<typeof updateProfile>;

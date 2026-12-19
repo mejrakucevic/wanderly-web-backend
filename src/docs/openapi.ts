@@ -84,7 +84,7 @@ export const openApiDocument = {
     description: 'Travel planner and journal API. Run Register or Login, copy session.access_token (a JWT signed by this API), click Authorize and paste it. In plan, spending and diary examples, replace trip_id with an ID from GET /api/trips. PATCH changes only the fields you send.',
   },
   servers: [{ url: '/', description: 'This server' }],
-  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people', 'AI', 'Time capsules'].map((name) => ({ name })),
+  tags: ['Health', 'Auth', 'Profile', 'Trips', 'Trip plan', 'Spending', 'Diary', 'Countries', 'Locations', 'Sharing', 'Group spending', 'Places', 'Checklists', 'Storage', 'Cities', 'Explore', 'Feed and people', 'AI', 'Time capsules', 'Friends'].map((name) => ({ name })),
   security: [{ bearerAuth: [] }],
   components: {
     securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
@@ -313,6 +313,24 @@ export const openApiDocument = {
       post: { tags: ['Time capsules'], summary: 'Seal my message (one per person; a message or a photo)', requestBody: body(capsuleNote, { message: 'See you in a year!' }), responses: { 201: ok('{ id }'), ...errors, 404: errorResponse('Time capsule not found.'), 409: errorResponse('Already sealed one, or the capsule is open') } },
       delete: { tags: ['Time capsules'], summary: 'Take my message (and its photo) out, only while sealed', responses: { 204: { description: 'Removed' }, ...errors, 404: errorResponse('Message not found.'), 409: errorResponse('This capsule is already open.') } },
     },
+    '/api/friends': {
+      get: { tags: ['Friends'], summary: 'My friends, requests I got and requests I sent (names and photos, never emails)', responses: { 200: ok('{ friends: [person + since], incoming: [{ id, from, sent_at }], outgoing: [{ id, to, sent_at }] }'), 401: errors[401] } },
+    },
+    '/api/friends/requests': {
+      post: { tags: ['Friends'], summary: 'Send a friend request (to someone I share a trip with or whose profile I can open); if they already asked me, we become friends', requestBody: body(z.strictObject({ user_id: z.string() }), { user_id: '665f1c2b9a1b2c3d4e5f6a7b' }), responses: { 201: ok('{ status: request_sent, request_id } or { status: friends }'), ...errors, 404: errorResponse('Person not found.'), 409: errorResponse('Already sent, or already friends'), 429: errorResponse('More than 30 requests an hour') } },
+    },
+    '/api/friends/requests/{id}/accept': {
+      parameters: [idParameter],
+      post: { tags: ['Friends'], summary: 'Accept a friend request I got', responses: { 200: ok('{ status: friends }'), ...errors, 404: errorResponse('Friend request not found.') } },
+    },
+    '/api/friends/requests/{id}': {
+      parameters: [idParameter],
+      delete: { tags: ['Friends'], summary: 'Decline a request I got, or cancel one I sent', responses: { 204: { description: 'Removed' }, ...errors, 404: errorResponse('Friend request not found.') } },
+    },
+    '/api/friends/{userId}': {
+      parameters: [{ name: 'userId', in: 'path', required: true, schema: { type: 'string' } }],
+      delete: { tags: ['Friends'], summary: 'Unfriend', responses: { 204: { description: 'Removed' }, ...errors, 404: errorResponse('You are not friends.') } },
+    },
     '/api/feed': {
       get: { tags: ['Feed and people'], summary: 'Diary entries their authors made public and posted (in_feed), newest first, with author name and photo; never emails or trips', parameters: [
         { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
@@ -327,7 +345,7 @@ export const openApiDocument = {
     },
     '/api/people/{id}': {
       parameters: [idParameter],
-      get: { tags: ['Feed and people'], summary: "A person's public profile (only once they have posted, or yourself)", responses: { 200: ok('{ id, name, username, avatar_url, bio, posts }'), 400: errors[400], 401: errors[401], 404: errorResponse('This person has no public posts.') } },
+      get: { tags: ['Feed and people'], summary: "A person's profile: for people I share a trip with, friends and requests, and people who posted (else 404). Private profiles show only name and photo to non-friends (limited: true)", responses: { 200: ok('{ id, name, username, avatar_url, bio, posts }'), 400: errors[400], 401: errors[401], 404: errorResponse('This person has no public posts.') } },
     },
     '/api/profile': {
       get: { tags: ['Profile'], summary: 'Get my profile', responses: { 200: ok('Profile'), 401: errors[401] } },

@@ -8,6 +8,8 @@ const profileSchema = new Schema({
   full_name: { type: String, default: null, maxlength: 150 },
   avatar_path: { type: String, default: null, maxlength: 1024 },
   bio: { type: String, default: null, maxlength: 2000 },
+  // Private: others who aren't friends see only the name and photo (bio, posts, passport and stats are hidden).
+  private: { type: Boolean, default: false },
 }, schemaOptions);
 
 // Usernames are unique, but any number of profiles may have none.
